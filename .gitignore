@@ -1,0 +1,22 @@
+# Game data & user outputs
+*.win
+*.win.msl_prev
+*temp
+
+# User mods, logs, exports & local settings
+Mods/*.sml
+ModSources/*
+!ModSources/.gitkeep
+logs/*
+!logs/.gitkeep
+output/*
+!output/.gitkeep
+export/
+WorkbenchSettings.json
+*_log.txt
+
+# Build artifacts
+.build-tmp/
+__pycache__/
+patch-source/*.dll
+*.zip
