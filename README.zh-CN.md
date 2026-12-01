@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-1. 前往 [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) 下载 **`MSL-Super-v1.0.0-win-x64.zip`**，解压到 Stoneshard 游戏目录下（例如 `Stoneshard\MSL-Super\`）。
+1. 前往 [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) 下载最新版 **`MSL-Super-v1.1.0-win-x64.zip`**，解压到 Stoneshard 游戏目录下（例如 `Stoneshard\MSL-Super\`）。
 2. 将 `.sml` 模组文件放入 `MSL-Super\Mods\`。
 3. 双击运行 **`ModShardLauncherSuper.exe`**：
    - 首次运行时，顶部会自动探测游戏目录的 `data.win` 作为底包和输出目标，点保存前会自动备份为 **`vanilla.win`**。

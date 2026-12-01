@@ -43,7 +43,7 @@ It dramatically accelerates mod patching through `GlobalDecompileContext` reuse,
 
 ## Quick Start
 
-1. Download **`MSL-Super-v1.0.0-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
+1. Download the latest **`MSL-Super-v1.1.0-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
 2. Place your `.sml` mods into `MSL-Super\Mods\`.
 3. Launch **`ModShardLauncherSuper.exe`**:
    - Click the gear icon (**⚙**) at the top-right if you want to switch to **English** or **Русский**.
