@@ -19,4 +19,6 @@ WorkbenchSettings.json
 .build-tmp/
 __pycache__/
 patch-source/*.dll
+!patch-source/Mono.Cecil.dll
+ModShardLauncherSuper.exe
 *.zip

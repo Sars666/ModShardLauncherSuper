@@ -27,6 +27,10 @@ namespace MslWorkbench
         private readonly string _logDirectory;
         private string _lastPath;
         private long _lastLength = -1;
+        private long _readOffset;
+        private string _pendingLineFragment = "";
+        private bool _summaryShowContinuation;
+        private readonly StringBuilder _summaryBuilder = new StringBuilder();
         private LogSnapshot _cached;
 
         public string LogDirectory
@@ -55,7 +59,7 @@ namespace MslWorkbench
             }
         }
 
-        public LogSnapshot TryRefresh(out bool changed, out string statusText)
+        public LogSnapshot TryRefresh(bool needFullRawText, out bool changed, out string statusText)
         {
             changed = false;
             statusText = "";
@@ -75,46 +79,85 @@ namespace MslWorkbench
                     return _cached;
                 }
 
-                string raw;
                 long actualLength;
-                bool truncated = false;
+                bool fileSwitched = !string.Equals(file.FullName, _lastPath, StringComparison.OrdinalIgnoreCase);
+
                 using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     actualLength = stream.Length;
                     statusText = Loc.Fmt("log_disk_hint", file.Name, actualLength / 1024.0);
-                    if (_cached != null && string.Equals(file.FullName, _lastPath, StringComparison.OrdinalIgnoreCase) && actualLength == _lastLength)
+
+                    bool sameSize = !fileSwitched && _cached != null && actualLength == _lastLength;
+                    if (sameSize && (!needFullRawText || _cached.RawText != null))
                     {
                         return _cached;
                     }
 
-                    if (actualLength > LiveViewLimitBytes)
+                    // Reset incremental state if switched to a new log file or file shrank.
+                    if (fileSwitched || actualLength < _readOffset)
                     {
-                        stream.Seek(-LiveViewLimitBytes, SeekOrigin.End);
-                        truncated = true;
+                        _readOffset = 0;
+                        _pendingLineFragment = "";
+                        _summaryShowContinuation = false;
+                        _summaryBuilder.Clear();
                     }
-                    long offset = stream.Position;
-                    using (var reader = new StreamReader(stream, Encoding.UTF8, true))
-                    {
-                        if (offset != 0) reader.ReadLine();
-                        raw = reader.ReadToEnd();
-                    }
-                }
 
-                _lastPath = file.FullName;
-                _lastLength = actualLength;
-                _cached = new LogSnapshot
-                {
-                    FilePath = file.FullName,
-                    FileName = file.Name,
-                    FileBytes = actualLength,
-                    WasTruncatedInView = truncated,
-                    RawText = truncated
-                        ? "[提示：界面仅预览最近 2 MB，完整原始日志已原样保留在磁盘：" + file.FullName + "]\r\n" + raw
-                        : raw,
-                    SummaryText = Summarize(raw)
-                };
-                changed = true;
-                return _cached;
+                    // Incrementally read ONLY newly appended bytes for the summary view (eliminates repeated full-file GC/regex).
+                    if (actualLength > _readOffset)
+                    {
+                        stream.Seek(_readOffset, SeekOrigin.Begin);
+                        int toRead = (int)Math.Min(actualLength - _readOffset, 4 * 1024 * 1024);
+                        var buffer = new byte[toRead];
+                        int read = stream.Read(buffer, 0, toRead);
+                        if (read > 0)
+                        {
+                            _readOffset += read;
+                            string delta = Encoding.UTF8.GetString(buffer, 0, read);
+                            if (delta.Length > 0 && delta[0] == '\uFEFF') delta = delta.Substring(1);
+                            AppendSummaryDelta(delta);
+                        }
+                    }
+
+                    // Only load full raw text when the user actually has "Full Log" open (or clicks Copy Full).
+                    string rawText = null;
+                    bool truncated = false;
+                    if (needFullRawText)
+                    {
+                        if (actualLength > LiveViewLimitBytes)
+                        {
+                            stream.Seek(-LiveViewLimitBytes, SeekOrigin.End);
+                            truncated = true;
+                        }
+                        else
+                        {
+                            stream.Seek(0, SeekOrigin.Begin);
+                        }
+                        long offset = stream.Position;
+                        using (var reader = new StreamReader(stream, Encoding.UTF8, true))
+                        {
+                            if (offset != 0) reader.ReadLine();
+                            rawText = reader.ReadToEnd();
+                        }
+                        if (truncated)
+                        {
+                            rawText = "[提示：界面仅预览最近 2 MB，完整原始日志已原样保留在磁盘：" + file.FullName + "]\r\n" + rawText;
+                        }
+                    }
+
+                    _lastPath = file.FullName;
+                    _lastLength = actualLength;
+                    _cached = new LogSnapshot
+                    {
+                        FilePath = file.FullName,
+                        FileName = file.Name,
+                        FileBytes = actualLength,
+                        WasTruncatedInView = truncated,
+                        RawText = rawText,
+                        SummaryText = _summaryBuilder.ToString()
+                    };
+                    changed = true;
+                    return _cached;
+                }
             }
             catch (IOException)
             {
@@ -126,6 +169,49 @@ namespace MslWorkbench
                 statusText = "日志文件暂时无法访问。";
                 return _cached;
             }
+        }
+
+        private void AppendSummaryDelta(string delta)
+        {
+            if (string.IsNullOrEmpty(delta)) return;
+            string combined = _pendingLineFragment + delta;
+            int start = 0;
+            for (int i = 0; i < combined.Length; i++)
+            {
+                if (combined[i] == '\n')
+                {
+                    int len = i - start;
+                    if (len > 0 && combined[start + len - 1] == '\r') len--;
+                    ProcessSummaryLine(combined.Substring(start, len));
+                    start = i + 1;
+                }
+            }
+            _pendingLineFragment = start < combined.Length ? combined.Substring(start) : "";
+        }
+
+        private void ProcessSummaryLine(string line)
+        {
+            var match = Header.Match(line);
+            if (!match.Success)
+            {
+                if (_summaryShowContinuation && line.Length != 0)
+                {
+                    _summaryBuilder.Append("         ").AppendLine(line);
+                }
+                return;
+            }
+
+            var level = match.Groups["level"].Value;
+            var message = match.Groups["message"].Value;
+            _summaryShowContinuation = (level == "ERR" || level == "FTL");
+
+            if (message.StartsWith("Patching {Patching succeeded}", StringComparison.Ordinal)) return;
+            if (!_summaryShowContinuation && level != "WRN" && !IsMilestone(message)) return;
+
+            _summaryBuilder.Append(match.Groups["time"].Value).Append("  ");
+            if (_summaryShowContinuation) _summaryBuilder.Append("[错误] ");
+            else if (level == "WRN") _summaryBuilder.Append("[警告] ");
+            _summaryBuilder.AppendLine(message);
         }
 
         public static string Summarize(string raw)

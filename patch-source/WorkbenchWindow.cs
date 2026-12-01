@@ -835,7 +835,7 @@ namespace MslWorkbench
             _fullLogRadio.Checked += delegate
             {
                 _showFullLog = true;
-                RenderLogText(true);
+                RefreshLogView(true);
             };
 
             _logFileStatusText = new TextBlock
@@ -2085,9 +2085,19 @@ namespace MslWorkbench
                         throw new IOException("Backup file size mismatch: " + autoBackupPath);
                     }
                     _bridge.LogInfo("已自动备份原版底包: " + autoBackupPath);
+                    bool alreadyLoadedSameVanilla = _baseLoaded && !_dataDirty && _bridge.IsDataLoaded() &&
+                        string.Equals(_bridge.LoadedDataPath, _baseDataPath, StringComparison.OrdinalIgnoreCase);
                     _baseDataPath = autoBackupPath;
-                    _baseLoaded = false;
-                    _dataDirty = false;
+                    if (alreadyLoadedSameVanilla)
+                    {
+                        // Reuse the already-loaded clean vanilla data in memory instead of reloading from disk.
+                        _bridge.LoadedDataPath = autoBackupPath;
+                    }
+                    else
+                    {
+                        _baseLoaded = false;
+                        _dataDirty = false;
+                    }
                     PersistConfig();
                     UpdateAllVisualState();
                 }
@@ -2449,20 +2459,27 @@ namespace MslWorkbench
             _resultBanner.Visibility = Visibility.Visible;
         }
 
+        private int _timerTickCounter;
+
         private void OnUiTimerTick(object sender, EventArgs e)
         {
             if (_isBusy && _activeRunWatch != null)
             {
                 _elapsedValueText.Text = FormatElapsed(_activeRunWatch.Elapsed);
             }
-            RefreshLogView(false);
+            _timerTickCounter++;
+            // Poll log file every ~600ms (every 2nd tick) so timer stays smooth while keeping disk/GC overhead near zero.
+            if (_timerTickCounter % 2 == 0)
+            {
+                RefreshLogView(false);
+            }
         }
 
         private void RefreshLogView(bool forceRender)
         {
             bool changed;
             string status;
-            var snap = _logStore.TryRefresh(out changed, out status);
+            var snap = _logStore.TryRefresh(_showFullLog, out changed, out status);
             if (!string.IsNullOrEmpty(status))
             {
                 _logFileStatusText.Text = status;
@@ -2590,12 +2607,16 @@ namespace MslWorkbench
 
         private void OnCopyLogClick(object sender, RoutedEventArgs e)
         {
+            if (_showFullLog && (_lastLogSnapshot == null || _lastLogSnapshot.RawText == null))
+            {
+                RefreshLogView(true);
+            }
             if (_lastLogSnapshot == null) return;
             string text = _showFullLog ? _lastLogSnapshot.RawText : _lastLogSnapshot.SummaryText;
             if (!string.IsNullOrEmpty(text))
             {
                 TryCopyToClipboard(text);
-                _logFileStatusText.Text = _showFullLog ? "已复制完整日志视图内容。" : "已复制简洁日志摘要。";
+                _logFileStatusText.Text = _showFullLog ? Loc.Get("log_copied_full") : Loc.Get("log_copied_summary");
             }
         }
 

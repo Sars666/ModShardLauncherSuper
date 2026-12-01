@@ -444,15 +444,20 @@ namespace MslWorkbench
         public void WarmupDecompilerBackground()
         {
             if (_mslGetStringGmlMethod == null) return;
-            try
+            // Decompiling a standard game script that resolves global functions triggers the one-time
+            // GlobalDecompileContext global-script scan & UTMT Decompiler JIT warm-up before Mod #1 runs.
+            string[] candidates = { "gml_Object_o_inv_slot_Step_2", "gml_Object_o_msl_log_Create_0" };
+            for (int i = 0; i < candidates.Length; i++)
             {
-                // Read-only decompile of the tiny script just injected by LogUtils.InjectLog()
-                // to pre-build GlobalDecompileContext and JIT-warm the UTMT decompiler before Mod #1.
-                InvokeUnwrapped(_mslGetStringGmlMethod, null, new object[] { "gml_Object_o_msl_log_Create_0" });
-            }
-            catch
-            {
-                // Best-effort warm-up; if unavailable, Mod #1 will initialize normally.
+                try
+                {
+                    InvokeUnwrapped(_mslGetStringGmlMethod, null, new object[] { candidates[i] });
+                    return;
+                }
+                catch
+                {
+                    // Try next candidate if script is absent in a custom data.win.
+                }
             }
         }
 

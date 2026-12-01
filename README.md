@@ -1,53 +1,64 @@
 # MSL-Super
 
-**MSL-Super** is a redesigned, non-blocking desktop workbench fork/patch of **ModShardLauncher (MSL v0.13.2.0 / UTMT v0.6.1.0)** for *Stoneshard*.  
-**MSL-Super** 是面向《紫色晶石（Stoneshard）》的 **ModShardLauncher（MSL）** 增强工作台版：重构桌面主界面、将打补丁与写盘彻底迁至后台线程，保留全部既有反编译加速与补丁顺序。
+English | [中文](README.zh-CN.md)
+
+**MSL-Super** is a much faster, non-blocking desktop workbench for **Stoneshard** built on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) (`v0.13.2.0` / UTMT `v0.6.1.0`).
+
+It dramatically accelerates mod patching through `GlobalDecompileContext` reuse, guarded `DecompileLastGml` caching, and JIT-optimized `UndertaleModLib.dll`—and replaces the legacy freezing launcher with a responsive single-window workflow that backs up `vanilla.win` automatically and keeps every step clear at a glance.
+
+- **GitHub Releases**: https://github.com/Sars666/ModShardLauncherSuper/releases
+- **Nexus Mods**: https://www.nexusmods.com/stoneshard/mods/468
 
 ---
 
-## Key Features / 主要特性
+## Why MSL-Super?
 
-- **Unified Single-Window Workbench / 统一单窗口工作台**
-  - View **Base Package (Input)**, **Output Location (Target)**, **Mod Library**, **Apply Order Queue**, **Live Progress**, and **Activity Log** in one resizable window with native title bar controls (Minimize / Maximize / Close) and no startup console black box.
-  - 一眼看清当前底包、输出位置、已选模组、应用顺序与实时日志；无启动黑框，保留系统原生标题栏按钮。
-  - Protects your vanilla base file (`vanilla.win`): automatically backs up untouched `data.win` to `vanilla.win` on first run and blocks overwriting your backup.
-- **Responsive Background Patching & Safe Cancellation / 后台非阻塞打包与中途取消**
-  - Base loading, decompiler pre-warming, mod patching, and file writing all execute off the UI thread with zero UI freezes.
-  - Real-time **Current Stage**, **Active Mod**, **Completed Count (`k / N`)**, **Elapsed Time**, and indeterminate progress (no guessed percentages).
-  - Separates one-time **Decompiler Pre-warm** (`GlobalDecompileContext`) into Stage 2 so Mod #1 reports its true patch duration.
-  - Supports **safe mid-run cancellation** (stops cleanly after the current step without touching the output file).
-- **Clear Separation of "Patched" vs "File Saved" / 明确区分「补丁完成」与「文件写出成功」**
-  - 5-step milestone bar (`Base → Prep → Patch Mods → Patched → Saved`) and atomic temp-file replacement (`*temp` → target).
-  - On failure, displays the exact **failing stage**, **affected mod**, **error summary**, and **disk log path** with one-click copy/open actions.
-- **Color-Coded Live Logs & Expandable Mod Descriptions / 彩色实时日志与模组完整简介**
-  - Summary view highlights errors (red), warnings/cancellations (amber), successes (green), and phase starts (blue), auto-scrolling to the latest line.
-  - Toggle **Full Log** anytime or open the full raw log file preserved on disk in `logs/`.
-  - Each mod card supports **Expand / Collapse** to read the complete unwrapped description and `.sml` metadata.
-- **Live Trilingual UI / 三语即时切换**
-  - Switch between **中文 / English / Русский** in **Settings** with instant live UI refresh and persistence to `Settings.json`.
-- **Preserved Speedups / 保留全部既有加速**
-  - Keeps `GlobalDecompileContext` reuse, guarded `DecompileLastGml` cache, and JIT-optimized `UndertaleModLib.dll` (`DebuggableAttribute` flag `2`).
+| Pain Point in Original MSL | How MSL-Super Solves It |
+| --- | --- |
+| Very slow multi-mod patching (re-scans scripts on every GML read) | **Massive patching speedup**: reuses `GlobalDecompileContext`, caches `DecompileLastGml`, and enables JIT optimization in `UndertaleModLib.dll` |
+| Window freezes ("Not Responding") during patching | Runs loading, patching, and saving off the UI thread—scroll logs, read mod info, resize, or cancel anytime |
+| Easy to accidentally re-patch a modded `data.win` | Auto-detects `data.win`, backs it up to `vanilla.win` on first run, and blocks overwriting your backup |
+| Save dialog only pops up after waiting for patching to finish | Shows input base file, apply order, and output target upfront—one click on **Apply Mods & Save** |
+| Hard to tell if patching failed or file writing failed | 5-step milestone bar clearly separates **Patched** from **File Saved**, with exact stage/mod/log diagnostics on error |
+| Startup console black box & buried logs | Console-free GUI launch with a built-in color-coded live summary log and one-click Full Log toggle |
 
 ---
 
-## Quick Start / 快速开始
+## Key Features
 
-1. Download and extract `MSL-Super-v1.0.0-win-x64.zip` into your Stoneshard directory (e.g. `Stoneshard\MSL-Super\`).
-2. Put your `.sml` mods into `MSL-Super\Mods\`.
-3. Launch `ModShardLauncherSuper.exe`:
-   - On first run, **Base Package** and **Output Location** both auto-detect `data.win`. Clicking **Apply Mods & Save** automatically backs up your untouched `data.win` to **`vanilla.win`**, switches Base to `vanilla.win`, and writes the patched `data.win` safely.
-   - Check mods in **Mods** and adjust order in **Apply Order** if needed.
-   - Click **Apply Mods & Save / 应用模组并保存**.
+- **Dramatically Faster Mod Patching**  
+  Eliminates repeated global script scans during GML decompilation via `GlobalDecompileContext` reuse, bytecode-verified `DecompileLastGml` caching, and JIT-optimized `UndertaleModLib.dll`. One-time decompiler warm-up is separated into the Prep stage so Mod #1 reports its true patch duration while producing byte-identical patched game data.
+- **Zero-Freeze Background Patching & Safe Cancellation**  
+  Base loading, decompiler pre-warming, mod patching, and file writing all run in the background. Track the active stage, current mod, completed count (`k / N`), elapsed timer, and real UTMT chunk messages without fake percentages—and click **Cancel** anytime to stop safely after the current step without touching your output file.
+- **One-Screen Workbench**  
+  Manage your base file, output path, searchable mod library (with **Expand / Collapse** for full unwrapped descriptions), numbered **Apply Order** queue (`Up / Down / Remove`), progress tracker, and resizable log drawer in one dark-slate window with native title bar controls.
+- **Automatic `vanilla.win` Backup & Atomic Saving**  
+  On first run, MSL-Super copies your untouched `data.win` to `vanilla.win` (verified by file size) before patching, then switches your base input to `vanilla.win` automatically. Output writes to a temporary file first and swaps atomically so a failed write or cancellation never corrupts your game file.
+- **Color-Coded Live Logs**  
+  Errors (red), warnings/cancellations (amber), completed milestones (green), and stage starts (blue) stream live and auto-scroll to the latest line. Switch to **Full Log**, copy, or open `logs/` anytime—complete raw logs remain untouched on disk.
+- **Live Trilingual Interface (中文 / English / Русский)**  
+  Click the gear icon at the top-right to switch languages instantaneously without restarting.
 
 ---
 
-## Building From `patch-source` / 从源码重新构建
+## Quick Start
+
+1. Download **`MSL-Super-v1.0.0-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
+2. Place your `.sml` mods into `MSL-Super\Mods\`.
+3. Launch **`ModShardLauncherSuper.exe`**:
+   - Click the gear icon (**⚙**) at the top-right if you want to switch to **English** or **Русский**.
+   - On first run, both **Base Package** and **Output Location** auto-detect `data.win` and will automatically back up your original file to **`vanilla.win`**.
+   - Check the mods you want, adjust **Apply Order** if needed, and click **Apply Mods & Save**.
+
+---
+
+## Building From Source
 
 No .NET SDK is required—only Windows built-in `.NET Framework 4.x csc.exe`, PowerShell, and Python 3.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\patch-source\build-standalone.ps1 `
-    -BaseDir "<path-to-base-MSL-fast-or-log-ui-folder>" `
+    -BaseDir "<path-to-upstream-MSL-folder>" `
     -OutDir "<path-to-output-folder>"
 ```
 
@@ -63,6 +74,6 @@ Source files in `patch-source/`:
 
 ---
 
-## Credits & License / 致谢
+## Credits
 
-- Based on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) and [UndertaleModTool](https://github.com/UnderminersTeam/UndertaleModTool).
+- Built on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) by ModShardTeam and [UndertaleModTool](https://github.com/UnderminersTeam/UndertaleModTool) by UnderminersTeam.
