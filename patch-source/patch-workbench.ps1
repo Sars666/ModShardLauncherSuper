@@ -158,47 +158,142 @@ if ($gfAppCall) {
         $cur = $cur.Next
     }
 }
-if (!$gfAppCall -or !$gfRet) { throw 'Unexpected IL structure in ModFile.GetFile' }
-
-$gfIl = $getFile.Body.GetILProcessor()
-$afterRet = $gfRet.Next
-$cur = $gfAppCall
-$toRemove = New-Object System.Collections.Generic.List[Mono.Cecil.Cil.Instruction]
-while ($cur -ne $null -and $cur -ne $afterRet) {
-    $toRemove.Add($cur)
-    $cur = $cur.Next
+if ($gfAppCall -and $gfRet) {
+    $gfIl = $getFile.Body.GetILProcessor()
+    $afterRet = $gfRet.Next
+    $cur = $gfAppCall
+    $toRemove = New-Object System.Collections.Generic.List[Mono.Cecil.Cil.Instruction]
+    while ($cur -ne $null -and $cur -ne $afterRet) {
+        $toRemove.Add($cur)
+        $cur = $cur.Next
+    }
+    foreach ($ins in $toRemove) {
+        $gfIl.Remove($ins)
+    }
+    foreach ($ins in @(
+        [Mono.Cecil.Cil.Instruction]::Create($op::Ldstr, 'Mod file missing on disk: '),
+        [Mono.Cecil.Cil.Instruction]::Create($op::Ldarg_0),
+        [Mono.Cecil.Cil.Instruction]::Create($op::Ldfld, $modPathField),
+        [Mono.Cecil.Cil.Instruction]::Create($op::Call, $concat2),
+        [Mono.Cecil.Cil.Instruction]::Create($op::Newobj, $fnfCtor),
+        [Mono.Cecil.Cil.Instruction]::Create($op::Throw)
+    )) {
+        $gfIl.InsertBefore($afterRet, $ins)
+    }
+    Expand-ShortBranches $getFile
+} elseif (-not ($getFile.Body.Instructions | Where-Object { $_.Operand -is [string] -and $_.Operand -eq 'Mod file missing on disk: ' })) {
+    throw 'Unexpected IL structure in ModFile.GetFile'
 }
-foreach ($ins in $toRemove) {
-    $gfIl.Remove($ins)
-}
-foreach ($ins in @(
-    [Mono.Cecil.Cil.Instruction]::Create($op::Ldstr, 'Mod file missing on disk: '),
-    [Mono.Cecil.Cil.Instruction]::Create($op::Ldarg_0),
-    [Mono.Cecil.Cil.Instruction]::Create($op::Ldfld, $modPathField),
-    [Mono.Cecil.Cil.Instruction]::Create($op::Call, $concat2),
-    [Mono.Cecil.Cil.Instruction]::Create($op::Newobj, $fnfCtor),
-    [Mono.Cecil.Cil.Instruction]::Create($op::Throw)
-)) {
-    $gfIl.InsertBefore($afterRet, $ins)
-}
-Expand-ShortBranches $getFile
 
 # Patch ModFile.GetCode: remove Application.Current.FindResource..MessageBox.Show..pop before ArgumentException throw.
 $gcAppCall = $getCode.Body.Instructions | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.FullName -eq 'System.Windows.Application System.Windows.Application::get_Current()' } | Select-Object -First 1
 $gcMsgBox = $getCode.Body.Instructions | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.FullName -eq 'System.Windows.MessageBoxResult System.Windows.MessageBox::Show(System.String)' } | Select-Object -First 1
-if (!$gcAppCall -or !$gcMsgBox -or $gcMsgBox.Next.OpCode.Name -ne 'pop') {
+if ($gcAppCall -and $gcMsgBox -and $gcMsgBox.Next.OpCode.Name -eq 'pop') {
+    $cur = $gcAppCall
+    $endPop = $gcMsgBox.Next
+    while ($cur -ne $null) {
+        $next = $cur.Next
+        $cur.OpCode = $op::Nop
+        $cur.Operand = $null
+        if ($cur -eq $endPop) { break }
+        $cur = $next
+    }
+    Expand-ShortBranches $getCode
+} elseif ($gcAppCall -or $gcMsgBox) {
     throw 'Unexpected IL structure in ModFile.GetCode'
 }
-$cur = $gcAppCall
-$endPop = $gcMsgBox.Next
-while ($cur -ne $null) {
-    $next = $cur.Next
-    $cur.OpCode = $op::Nop
-    $cur.Operand = $null
-    if ($cur -eq $endPop) { break }
-    $cur = $next
+
+# 5. Patch FileReader.Read(string) to support MSL-E 6-section .sml headers via MslWorkbench.MslECompat.TryReadExtraSections.
+$fileReader = $module.Types | Where-Object FullName -eq 'ModShardLauncher.FileReader'
+$frRead = $fileReader.Methods | Where-Object { $_.Name -eq 'Read' -and $_.Parameters.Count -eq 1 -and $_.Parameters[0].ParameterType.Name -eq 'String' }
+if (!$frRead) { throw 'Could not locate FileReader.Read(string)' }
+
+# Add cached MethodInfo field + helper on FileReader if not already present.
+$hookField = $fileReader.Fields | Where-Object Name -eq '_mslECompatMethod' | Select-Object -First 1
+if (!$hookField) {
+    $hookField = [Mono.Cecil.FieldDefinition]::new('_mslECompatMethod', [Mono.Cecil.FieldAttributes]([int][Mono.Cecil.FieldAttributes]::Private -bor [int][Mono.Cecil.FieldAttributes]::Static), $methodInfo)
+    $fileReader.Fields.Add($hookField)
 }
-Expand-ShortBranches $getCode
+
+$hookMethod = $fileReader.Methods | Where-Object Name -eq 'InvokeMslECompat' | Select-Object -First 1
+if ($hookMethod) {
+    [void]$fileReader.Methods.Remove($hookMethod)
+}
+$hookMethod = [Mono.Cecil.MethodDefinition]::new(
+        'InvokeMslECompat',
+        [Mono.Cecil.MethodAttributes]([int][Mono.Cecil.MethodAttributes]::Private -bor [int][Mono.Cecil.MethodAttributes]::Static),
+        $v)
+    $hookMethod.Parameters.Add([Mono.Cecil.ParameterDefinition]::new('fs', [Mono.Cecil.ParameterAttributes]::None, (Runtime-Type System.IO FileStream)))
+    $hookMethod.Parameters.Add([Mono.Cecil.ParameterDefinition]::new('modFile', [Mono.Cecil.ParameterAttributes]::None, $o))
+    $hookMethod.Body.InitLocals = $true
+
+    $locR = [Mono.Cecil.Cil.VariableDefinition]::new($binaryReader)
+    $locD = [Mono.Cecil.Cil.VariableDefinition]::new($bytes)
+    $hookMethod.Body.Variables.Add($locR)
+    $hookMethod.Body.Variables.Add($locD)
+
+    $hil = $hookMethod.Body.GetILProcessor()
+    $readyLbl = [Mono.Cecil.Cil.Instruction]::Create($op::Ldsfld, $hookField)
+
+    $hil.Emit($op::Ldsfld, $hookField)
+    $hil.Emit($op::Brtrue, $readyLbl)
+
+    $hil.Emit($op::Call, (Ref $asmType 'GetExecutingAssembly' $asmType $false))
+    $hil.Emit($op::Ldstr, 'MslWorkbench.dll')
+    $hil.Emit($op::Callvirt, (Ref $asmType 'GetManifestResourceStream' $streamType $true @($s)))
+    $hil.Emit($op::Newobj, (Ref $binaryReader '.ctor' $v $true @($streamType)))
+    $hil.Emit($op::Stloc, $locR)
+    $hil.Emit($op::Ldloc, $locR)
+    $hil.Emit($op::Ldc_I4, [int]$wbPayload.Length)
+    $hil.Emit($op::Callvirt, (Ref $binaryReader 'ReadBytes' $bytes $true @($module.TypeSystem.Int32)))
+    $hil.Emit($op::Stloc, $locD)
+    $hil.Emit($op::Ldloc, $locR)
+    $hil.Emit($op::Callvirt, (Ref $binaryReader 'Close' $v $true))
+    $hil.Emit($op::Ldloc, $locD)
+    $hil.Emit($op::Call, (Ref $asmType 'Load' $asmType $false @($bytes)))
+    $hil.Emit($op::Ldstr, 'MslWorkbench.MslECompat')
+    $hil.Emit($op::Callvirt, (Ref $asmType 'GetType' $typeType $true @($s)))
+    $hil.Emit($op::Ldstr, 'TryReadExtraSections')
+    $hil.Emit($op::Callvirt, (Ref $typeType 'GetMethod' $methodInfo $true @($s)))
+    $hil.Emit($op::Stsfld, $hookField)
+
+    $hil.Append($readyLbl)
+    $hil.Emit($op::Ldnull)
+    $hil.Emit($op::Ldc_I4_2)
+    $hil.Emit($op::Newarr, $o)
+    $hil.Emit($op::Dup)
+    $hil.Emit($op::Ldc_I4_0)
+    $hil.Emit($op::Ldarg_0)
+    $hil.Emit($op::Stelem_Ref)
+    $hil.Emit($op::Dup)
+    $hil.Emit($op::Ldc_I4_1)
+    $hil.Emit($op::Ldarg_1)
+    $hil.Emit($op::Stelem_Ref)
+    $hil.Emit($op::Callvirt, (Ref $methodBase 'Invoke' $o $true @($o, $objects)))
+    $hil.Emit($op::Pop)
+    $hil.Emit($op::Ret)
+
+    $fileReader.Methods.Add($hookMethod)
+
+# Insert call right before `modFile.FileOffset = (int)fs.Position;` (stfld ModFile::FileOffset)
+$stFileOffset = $frRead.Body.Instructions | Where-Object {
+    $_.OpCode.Name -eq 'stfld' -and $_.Operand -is [Mono.Cecil.FieldReference] -and $_.Operand.Name -eq 'FileOffset'
+} | Select-Object -First 1
+if (!$stFileOffset) { throw 'Could not locate FileOffset assignment in FileReader.Read' }
+# Anchor is `ldloc.2` before `ldloc.0; callvirt get_Position; conv.i4; stfld FileOffset`
+$anchor = $stFileOffset.Previous.Previous.Previous.Previous
+if ($anchor.OpCode.Name -ne 'ldloc.2') { throw "Unexpected anchor before FileOffset: $($anchor.OpCode.Name)" }
+
+$alreadyHooked = $frRead.Body.Instructions | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -eq 'InvokeMslECompat' } | Select-Object -First 1
+if ($alreadyHooked) {
+    $alreadyHooked.Operand = $hookMethod
+} else {
+    $frIl = $frRead.Body.GetILProcessor()
+    $frIl.InsertBefore($anchor, [Mono.Cecil.Cil.Instruction]::Create($op::Ldloc_0))
+    $frIl.InsertBefore($anchor, [Mono.Cecil.Cil.Instruction]::Create($op::Ldloc_2))
+    $frIl.InsertBefore($anchor, [Mono.Cecil.Cil.Instruction]::Create($op::Call, $hookMethod))
+    Expand-ShortBranches $frRead
+}
 
 $asm.Write($DestinationDll)
 $asm.Dispose()

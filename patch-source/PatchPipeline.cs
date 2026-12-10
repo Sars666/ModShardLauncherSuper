@@ -2,14 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using ModShardLauncher;
 
 namespace MslWorkbench
 {
     public sealed class ModWorkItem
     {
-        public object RawModFile;
+        public ModFile RawModFile;
         public string Name;
         public string BuildMslVersion;
         public string SmlPath;
@@ -17,10 +19,15 @@ namespace MslWorkbench
 
     public sealed class PipelineRequest
     {
+        public long RunGeneration;
         public string BaseDataPath;
         public string OutputDataPath;
         public string MslVersion;
         public bool NeedReloadBase;
+        public bool ForceColdRebuild;
+        public bool EnableL2FastIO = true;
+        public bool EnableL3PrefixCache = true;
+        public bool SkipGameRunningCheck;
         public List<ModWorkItem> OrderedMods;
         public Func<string> ResolveCurrentLogPath;
         public CancellationToken CancellationToken;
@@ -35,9 +42,9 @@ namespace MslWorkbench
             _bridge = bridge;
         }
 
-        public Task<bool> LoadBaseAsync(string basePath, Action<string> onMessage)
+        public Task<bool> LoadBaseAsync(string basePath, Action<string> onMessage, bool forceCold = false)
         {
-            return Task.Run(delegate
+            return Task.Run(() =>
             {
                 using (_bridge.SubscribeFileMessages(msg =>
                 {
@@ -47,425 +54,629 @@ namespace MslWorkbench
                     }
                 }))
                 {
-                    return _bridge.LoadBaseFileBackground(basePath);
+                    return _bridge.LoadBaseFileBackground(basePath, forceCold);
                 }
             });
         }
 
         public Task<PipelineRunResult> RunPatchAndSaveAsync(PipelineRequest request, Action<PatchProgressSnapshot> onProgress)
         {
-            return Task.Run(delegate
+            return Task.Run(() => RunPatchAndSaveCore(request, onProgress));
+        }
+
+        public PipelineRunResult RunPatchAndSaveCore(PipelineRequest request, Action<PatchProgressSnapshot> onProgress)
+        {
+            var totalWatch = Stopwatch.StartNew();
+            var loadBaseWatch = new Stopwatch();
+            var patchWatch = new Stopwatch();
+            var validateWatch = new Stopwatch();
+            var writeWatch = new Stopwatch();
+
+            bool patchCompleted = false;
+            string currentStageName = Loc.Get("stage_loading_base");
+            string currentModName = null;
+            int completedMods = 0;
+            int totalMods = request.OrderedMods != null ? request.OrderedMods.Count : 0;
+            var ct = request.CancellationToken;
+            string tempPath = null;
+            ValidationReport stageAReport = null;
+            ValidationReport stageBReport = null;
+
+            void Report(PatchProgressSnapshot snap)
             {
-                var totalWatch = Stopwatch.StartNew();
-                var patchWatch = new Stopwatch();
-                var writeWatch = new Stopwatch();
-                bool patchCompleted = false;
-                string currentStageName = "读取底包";
-                string currentModName = null;
-                int completedMods = 0;
-                int totalMods = request.OrderedMods != null ? request.OrderedMods.Count : 0;
-                var ct = request.CancellationToken;
+                snap.RunGeneration = request.RunGeneration;
+                onProgress?.Invoke(snap);
+            }
 
-                Action<PatchProgressSnapshot> report = delegate(PatchProgressSnapshot snap)
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+
+                // Pre-flight checks: target disk space & game running lock check.
+                EngineHooks.SetEnableL2FastIO?.Invoke(request.EnableL2FastIO);
+                EngineHooks.SetForceColdRebuild?.Invoke(request.ForceColdRebuild);
+
+                ValidateTargetDiskSpace(request.BaseDataPath, request.OutputDataPath);
+                if (!request.SkipGameRunningCheck)
                 {
-                    if (onProgress != null) onProgress(snap);
-                };
+                    EnsureGameNotRunningInOutputDir(request.OutputDataPath);
+                }
 
-                try
+                // L3 Full Build Cache shortcut: always compute cacheKey when EnableL3PrefixCache is on
+                // (so even a --cold run stores its freshly built output for subsequent runs!).
+                string l3BuildCacheKey = null;
+                var modSpecs = request.OrderedMods != null
+                    ? request.OrderedMods.Select(m => (m.Name, m.SmlPath)).ToList()
+                    : new List<(string Name, string SmlPath)>();
+                string outDirEarly = Path.GetDirectoryName(request.OutputDataPath);
+                if (request.EnableL3PrefixCache && MslFastIO.IsModsetCacheEligible(modSpecs))
                 {
-                    ct.ThrowIfCancellationRequested();
-
-                    // Stage 1: Ensure a clean base data.win/vanilla.win is loaded.
-                    if (request.NeedReloadBase || !_bridge.IsDataLoaded() ||
-                        !string.Equals(_bridge.LoadedDataPath, request.BaseDataPath, StringComparison.OrdinalIgnoreCase))
+                    l3BuildCacheKey = MslFastIO.ComputeModsetCacheKey(request.BaseDataPath, request.MslVersion, modSpecs);
+                    if (!request.ForceColdRebuild)
                     {
-                        currentStageName = "读取底包";
-                        report(new PatchProgressSnapshot
+                        if (!string.IsNullOrEmpty(outDirEarly) && !Directory.Exists(outDirEarly))
+                        {
+                            Directory.CreateDirectory(outDirEarly);
+                        }
+                        if (MslFastIO.TryReplayFullBuildCache(l3BuildCacheKey, request.OutputDataPath, outDirEarly, _bridge.LogInfo, ct))
+                        {
+                            totalWatch.Stop();
+                            var cachedInfo = new FileInfo(request.OutputDataPath);
+                            for (int r = 0; r < totalMods; r++)
+                            {
+                                _bridge.SetModPatchStatus(request.OrderedMods[r].RawModFile, 2);
+                            }
+                            _bridge.SavedDataPath = request.OutputDataPath;
+                            Report(new PatchProgressSnapshot
+                            {
+                                Stage = PipelineStage.WriteSucceeded,
+                                StageTitle = Loc.Get("stage_saved"),
+                                CompletedMods = totalMods,
+                                TotalMods = totalMods,
+                                PatchCompleted = true,
+                                WriteSucceeded = true,
+                                OutputPath = request.OutputDataPath,
+                                OutputFileSize = cachedInfo.Exists ? cachedInfo.Length : 0,
+                                DetailMessage = Loc.Fmt("detail_saved_mb", Path.GetFileName(request.OutputDataPath), (cachedInfo.Exists ? cachedInfo.Length : 0) / (1024.0 * 1024.0))
+                            });
+                            return new PipelineRunResult
+                            {
+                                Succeeded = true,
+                                PatchCompleted = true,
+                                WriteSucceeded = true,
+                                AppliedModCount = totalMods,
+                                LoadBaseElapsedMs = 0,
+                                PatchElapsedMs = 0,
+                                ValidateElapsedMs = 0,
+                                WriteElapsedMs = totalWatch.ElapsedMilliseconds,
+                                TotalElapsedMs = totalWatch.ElapsedMilliseconds,
+                                OutputPath = request.OutputDataPath,
+                                OutputFileSize = cachedInfo.Exists ? cachedInfo.Length : 0
+                            };
+                        }
+                    }
+                }
+
+                // Kick off parallel read-only texture pre-decode while base loads / prepares.
+                var orderedModFiles = request.OrderedMods != null
+                    ? request.OrderedMods.Select(m => m.RawModFile).Where(mf => mf != null).ToList()
+                    : new List<ModFile>();
+                if (orderedModFiles.Count > 0)
+                {
+                    EngineHooks.StartTexturePreload?.Invoke(orderedModFiles, ct);
+                }
+
+                // Stage 1: Ensure a clean base data.win/vanilla.win is loaded.
+                if (request.ForceColdRebuild || request.NeedReloadBase || !_bridge.IsDataLoaded() ||
+                    !string.Equals(_bridge.LoadedDataPath, request.BaseDataPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    currentStageName = Loc.Get("stage_loading_base");
+                    loadBaseWatch.Start();
+                    Report(new PatchProgressSnapshot
+                    {
+                        Stage = PipelineStage.LoadingBase,
+                        StageTitle = Loc.Get("stage_loading_base"),
+                        CompletedMods = 0,
+                        TotalMods = totalMods,
+                        DetailMessage = Path.GetFileName(request.BaseDataPath)
+                    });
+
+                    using (_bridge.SubscribeFileMessages(msg =>
+                    {
+                        Report(new PatchProgressSnapshot
                         {
                             Stage = PipelineStage.LoadingBase,
                             StageTitle = Loc.Get("stage_loading_base"),
                             CompletedMods = 0,
                             TotalMods = totalMods,
-                            DetailMessage = Path.GetFileName(request.BaseDataPath)
+                            DetailMessage = msg
                         });
-
-                        using (_bridge.SubscribeFileMessages(msg =>
-                        {
-                            report(new PatchProgressSnapshot
-                            {
-                                Stage = PipelineStage.LoadingBase,
-                                StageTitle = Loc.Get("stage_loading_base"),
-                                CompletedMods = 0,
-                                TotalMods = totalMods,
-                                DetailMessage = msg
-                            });
-                        }))
-                        {
-                            _bridge.LoadBaseFileBackground(request.BaseDataPath);
-                        }
+                    }))
+                    {
+                        _bridge.LoadBaseFileBackground(request.BaseDataPath, request.ForceColdRebuild);
                     }
+                    loadBaseWatch.Stop();
+                }
 
-                    ct.ThrowIfCancellationRequested();
+                ct.ThrowIfCancellationRequested();
+                var baseline = _bridge.GetOrCaptureBaseline(request.BaseDataPath, _bridge.CurrentData, request.ForceColdRebuild);
 
-                    // Stage 2: Prepare inner MSL hooks & pre-warm decompiler context (separated from Mod #1 timing).
-                    currentStageName = Loc.Get("stage_preparing");
-                    patchWatch.Start();
-                    report(new PatchProgressSnapshot
+                // Stage 2: Prepare clean static state & inner MSL hooks (NO 17s warmup, NO mod-to-mod decompiler resets!).
+                currentStageName = Loc.Get("stage_preparing");
+                patchWatch.Start();
+                Report(new PatchProgressSnapshot
+                {
+                    Stage = PipelineStage.PreparingPatch,
+                    StageTitle = Loc.Get("stage_preparing"),
+                    CompletedMods = 0,
+                    TotalMods = totalMods,
+                    DetailMessage = "InjectLog / PatchInnerFile..."
+                });
+                _bridge.PreparePatchEnvironmentBackground();
+                ct.ThrowIfCancellationRequested();
+
+                // Optional L3 Prefix-Chained Delta Cache replay
+                int startModIndex = 0;
+                if (request.EnableL3PrefixCache && !request.ForceColdRebuild && totalMods > 0 && EngineHooks.TryReplayPrefixCache != null)
+                {
+                    int replayed = EngineHooks.TryReplayPrefixCache(_bridge.CurrentData, request.BaseDataPath, orderedModFiles, false);
+                    if (replayed > 0 && replayed <= totalMods)
                     {
-                        Stage = PipelineStage.PreparingPatch,
-                        StageTitle = Loc.Get("stage_preparing"),
-                        CompletedMods = 0,
-                        TotalMods = totalMods,
-                        DetailMessage = "InjectLog / PatchInnerFile..."
-                    });
-                    _bridge.PreparePatchEnvironmentBackground();
-                    ct.ThrowIfCancellationRequested();
-
-                    bool prewarmedForFirstMod = false;
-                    if (totalMods > 0 && _bridge.HasFastDecompileCache)
-                    {
-                        currentStageName = Loc.Get("stage_prewarming");
-                        report(new PatchProgressSnapshot
+                        startModIndex = replayed;
+                        completedMods = replayed;
+                        for (int r = 0; r < replayed; r++)
                         {
-                            Stage = PipelineStage.PreparingPatch,
-                            StageTitle = Loc.Get("stage_prewarming"),
-                            CompletedMods = 0,
-                            TotalMods = totalMods,
-                            DetailMessage = "GlobalDecompileContext..."
-                        });
-                        var warmWatch = Stopwatch.StartNew();
-                        _bridge.WarmupDecompilerBackground();
-                        warmWatch.Stop();
-                        prewarmedForFirstMod = true;
-                        _bridge.LogInfo(string.Format("预热反编译引擎完成，耗时 {0} ms", warmWatch.ElapsedMilliseconds));
-                        ct.ThrowIfCancellationRequested();
-                    }
-
-                    // Stage 3: Apply mods sequentially in the exact snapshotted order.
-                    currentStageName = Loc.Get("stage_patching");
-                    for (int i = 0; i < totalMods; i++)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var mod = request.OrderedMods[i];
-                        currentModName = mod.Name;
-
-                        if (!File.Exists(mod.SmlPath))
-                        {
-                            throw new FileNotFoundException("Mod file missing: " + mod.SmlPath, mod.SmlPath);
+                            _bridge.SetModPatchStatus(request.OrderedMods[r].RawModFile, 2);
                         }
-
-                        report(new PatchProgressSnapshot
+                        _bridge.LogInfo($"[L3] Prefix cache hit: replayed {replayed}/{totalMods} mods.");
+                        Report(new PatchProgressSnapshot
                         {
                             Stage = PipelineStage.PatchingMods,
                             StageTitle = Loc.Get("stage_patching"),
-                            CurrentModName = mod.Name,
-                            CurrentModIndex = i,
+                            CurrentModName = request.OrderedMods[replayed - 1].Name,
+                            CurrentModIndex = replayed - 1,
                             CompletedMods = completedMods,
                             TotalMods = totalMods,
-                            DetailMessage = string.Format("{0}/{1}: {2}", i + 1, totalMods, mod.Name)
+                            DetailMessage = $"[L3 Cache] {replayed}/{totalMods}"
                         });
+                    }
+                }
 
-                        _bridge.SetModPatchStatus(mod.RawModFile, 1); // PatchStatus.Patching
-                        if (!string.IsNullOrEmpty(mod.BuildMslVersion) && mod.BuildMslVersion != request.MslVersion)
-                        {
-                            _bridge.LogWarning(string.Format(
-                                "Mod {{{0}}} was built with msl {{{1}}} which is different from the current msl {{{2}}}",
-                                mod.Name, mod.BuildMslVersion, request.MslVersion));
-                        }
+                // Stage 3: Apply remaining mods sequentially in exact snapshotted order.
+                currentStageName = Loc.Get("stage_patching");
+                for (int i = startModIndex; i < totalMods; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var mod = request.OrderedMods[i];
+                    currentModName = mod.Name;
 
-                        _bridge.LogInfo("开始应用 " + mod.Name);
-                        var modWatch = Stopwatch.StartNew();
-
-                        // Mod #1 reuses the freshly pre-warmed context; Mod #2..N reset to observe prior mods' changes.
-                        bool resetBeforeThisMod = !(i == 0 && prewarmedForFirstMod);
-                        _bridge.ApplySingleModBackground(mod.RawModFile, resetBeforeThisMod);
-
-                        modWatch.Stop();
-                        _bridge.SetModPatchStatus(mod.RawModFile, 2); // PatchStatus.Success
-                        _bridge.LogInfo(string.Format("已应用 {0}，耗时 {1} ms", mod.Name, modWatch.ElapsedMilliseconds));
-
-                        completedMods = i + 1;
-                        report(new PatchProgressSnapshot
-                        {
-                            Stage = PipelineStage.PatchingMods,
-                            StageTitle = Loc.Get("stage_patching"),
-                            CurrentModName = mod.Name,
-                            CurrentModIndex = i,
-                            CompletedMods = completedMods,
-                            TotalMods = totalMods,
-                            LastModElapsedMs = modWatch.ElapsedMilliseconds,
-                            DetailMessage = string.Format("{0} ({1:0.0}s)", mod.Name, modWatch.ElapsedMilliseconds / 1000.0)
-                        });
-
-                        ct.ThrowIfCancellationRequested();
+                    if (!File.Exists(mod.SmlPath))
+                    {
+                        throw new FileNotFoundException("Mod file missing: " + mod.SmlPath, mod.SmlPath);
                     }
 
-                    // Stage 4: Finalize disclaimer rooms, mod menus, helper functions, and loot scripts.
-                    currentModName = null;
-                    currentStageName = Loc.Get("stage_finalizing");
-                    ct.ThrowIfCancellationRequested();
-                    report(new PatchProgressSnapshot
+                    Report(new PatchProgressSnapshot
                     {
-                        Stage = PipelineStage.FinalizingPatch,
-                        StageTitle = Loc.Get("stage_finalizing"),
+                        Stage = PipelineStage.PatchingMods,
+                        StageTitle = Loc.Get("stage_patching"),
+                        CurrentModName = mod.Name,
+                        CurrentModIndex = i,
                         CompletedMods = completedMods,
                         TotalMods = totalMods,
-                        DetailMessage = "Menus / Disclaimers / LootScripts..."
+                        DetailMessage = string.Format("{0}/{1}: {2}", i + 1, totalMods, mod.Name)
                     });
 
-                    _bridge.FinalizeModPatchesBackground();
-                    patchWatch.Stop();
-                    _bridge.LogInfo(string.Format("Patching lasts {{{0}}} ms", patchWatch.ElapsedMilliseconds));
-                    _bridge.LogInfo("Successfully patch vanilla");
-
-                    patchCompleted = true;
-                    report(new PatchProgressSnapshot
+                    _bridge.SetModPatchStatus(mod.RawModFile, 1); // PatchStatus.Patching
+                    if (!string.IsNullOrEmpty(mod.BuildMslVersion) && mod.BuildMslVersion != request.MslVersion)
                     {
-                        Stage = PipelineStage.PatchCompleted,
-                        StageTitle = Loc.Get("stage_patched"),
+                        _bridge.LogWarning(string.Format(
+                            "Mod {{{0}}} was built with msl {{{1}}} which is different from the current msl {{{2}}}",
+                            mod.Name, mod.BuildMslVersion, request.MslVersion));
+                    }
+
+                    _bridge.LogInfo("开始应用 " + mod.Name);
+                    var modWatch = Stopwatch.StartNew();
+
+                    _bridge.ApplySingleModBackground(mod.RawModFile);
+
+                    modWatch.Stop();
+                    _bridge.SetModPatchStatus(mod.RawModFile, 2); // PatchStatus.Success
+                    _bridge.LogInfo(string.Format("已应用 {0}，耗时 {1} ms", mod.Name, modWatch.ElapsedMilliseconds));
+
+                    if (request.EnableL3PrefixCache && EngineHooks.SavePrefixCheckpoint != null)
+                    {
+                        EngineHooks.SavePrefixCheckpoint(_bridge.CurrentData, request.BaseDataPath, orderedModFiles, i + 1);
+                    }
+
+                    completedMods = i + 1;
+                    Report(new PatchProgressSnapshot
+                    {
+                        Stage = PipelineStage.PatchingMods,
+                        StageTitle = Loc.Get("stage_patching"),
+                        CurrentModName = mod.Name,
+                        CurrentModIndex = i,
                         CompletedMods = completedMods,
                         TotalMods = totalMods,
-                        PatchCompleted = true,
-                        DetailMessage = string.Format("{0} ({1:0.0}s)", Loc.Get("stage_patched"), patchWatch.ElapsedMilliseconds / 1000.0)
+                        LastModElapsedMs = modWatch.ElapsedMilliseconds,
+                        DetailMessage = string.Format("{0} ({1:0.00}s)", mod.Name, modWatch.ElapsedMilliseconds / 1000.0)
                     });
 
                     ct.ThrowIfCancellationRequested();
-
-                    // Stage 5: Write patched data to temp file, then atomically replace target output path.
-                    currentStageName = Loc.Get("stage_writing");
-                    writeWatch.Start();
-                    string outputPath = request.OutputDataPath;
-                    string outputDir = Path.GetDirectoryName(outputPath);
-                    if (!string.IsNullOrEmpty(outputDir) && !Directory.Exists(outputDir))
-                    {
-                        Directory.CreateDirectory(outputDir);
-                    }
-
-                    _bridge.LogInfo("Writing patched game data: " + outputPath);
-                    report(new PatchProgressSnapshot
-                    {
-                        Stage = PipelineStage.WritingFile,
-                        StageTitle = Loc.Get("stage_writing"),
-                        CompletedMods = completedMods,
-                        TotalMods = totalMods,
-                        PatchCompleted = true,
-                        OutputPath = outputPath,
-                        DetailMessage = Path.GetFileName(outputPath)
-                    });
-
-                    string tempPath = outputPath + "temp";
-                    try
-                    {
-                        using (_bridge.SubscribeFileMessages(msg =>
-                        {
-                            report(new PatchProgressSnapshot
-                            {
-                                Stage = PipelineStage.WritingFile,
-                                StageTitle = Loc.Get("stage_writing"),
-                                CompletedMods = completedMods,
-                                TotalMods = totalMods,
-                                PatchCompleted = true,
-                                OutputPath = outputPath,
-                                DetailMessage = msg
-                            });
-                        }))
-                        {
-                            _bridge.SaveTempWithUmtBackground(outputPath);
-                        }
-                    }
-                    catch
-                    {
-                        _bridge.ClearFailedSaveDictionariesBackground();
-                        SafeDeleteFile(tempPath);
-                        throw;
-                    }
-
-                    if (ct.IsCancellationRequested)
-                    {
-                        SafeDeleteFile(tempPath);
-                        ct.ThrowIfCancellationRequested();
-                    }
-
-                    if (!File.Exists(tempPath))
-                    {
-                        throw new IOException("临时输出文件未生成: " + tempPath);
-                    }
-
-                    // Safe replacement: keep backup during swap so an I/O lock never destroys an existing target file.
-                    string backupPath = outputPath + ".msl_prev";
-                    bool movedBackup = false;
-                    try
-                    {
-                        SafeDeleteFile(backupPath);
-                        if (File.Exists(outputPath))
-                        {
-                            File.Move(outputPath, backupPath);
-                            movedBackup = true;
-                        }
-                        File.Move(tempPath, outputPath);
-                        if (movedBackup)
-                        {
-                            SafeDeleteFile(backupPath);
-                        }
-                    }
-                    catch
-                    {
-                        if (movedBackup && !File.Exists(outputPath) && File.Exists(backupPath))
-                        {
-                            try { File.Move(backupPath, outputPath); } catch { }
-                        }
-                        SafeDeleteFile(tempPath);
-                        throw;
-                    }
-
-                    _bridge.SavedDataPath = outputPath;
-
-                    currentStageName = "保存战利品表";
-                    if (!string.IsNullOrEmpty(outputDir))
-                    {
-                        _bridge.SaveLootTablesBackground(outputDir);
-                    }
-
-                    var finalInfo = new FileInfo(outputPath);
-                    if (!finalInfo.Exists || finalInfo.Length <= 0)
-                    {
-                        throw new IOException("输出文件校验失败（文件不存在或大小为 0）: " + outputPath);
-                    }
-
-                    writeWatch.Stop();
-                    totalWatch.Stop();
-
-                    _bridge.LogInfo(string.Format("文件写出成功: {0} ({1:0.00} MB，写出耗时 {2} ms)",
-                        outputPath, finalInfo.Length / (1024.0 * 1024.0), writeWatch.ElapsedMilliseconds));
-
-                    report(new PatchProgressSnapshot
-                    {
-                        Stage = PipelineStage.WriteSucceeded,
-                        StageTitle = "文件写出成功",
-                        CompletedMods = completedMods,
-                        TotalMods = totalMods,
-                        PatchCompleted = true,
-                        WriteSucceeded = true,
-                        OutputPath = outputPath,
-                        OutputFileSize = finalInfo.Length,
-                        DetailMessage = string.Format("已写出 {0} ({1:0.00} MB)", Path.GetFileName(outputPath), finalInfo.Length / (1024.0 * 1024.0))
-                    });
-
-                    return new PipelineRunResult
-                    {
-                        Succeeded = true,
-                        PatchCompleted = true,
-                        WriteSucceeded = true,
-                        AppliedModCount = completedMods,
-                        PatchElapsedMs = patchWatch.ElapsedMilliseconds,
-                        WriteElapsedMs = writeWatch.ElapsedMilliseconds,
-                        TotalElapsedMs = totalWatch.ElapsedMilliseconds,
-                        OutputPath = outputPath,
-                        OutputFileSize = finalInfo.Length
-                    };
                 }
-                catch (OperationCanceledException)
+
+                // Stage 4: Finalize disclaimer rooms, mod menus, helper functions, and loot scripts.
+                currentModName = null;
+                currentStageName = Loc.Get("stage_finalizing");
+                ct.ThrowIfCancellationRequested();
+                Report(new PatchProgressSnapshot
                 {
-                    totalWatch.Stop();
-                    patchWatch.Stop();
-                    writeWatch.Stop();
+                    Stage = PipelineStage.FinalizingPatch,
+                    StageTitle = Loc.Get("stage_finalizing"),
+                    CompletedMods = completedMods,
+                    TotalMods = totalMods,
+                    DetailMessage = "Menus / Disclaimers / LootScripts..."
+                });
 
-                    _bridge.LogWarning(string.Format("用户已取消操作（停止阶段：{0}，已完成 {1}/{2} 个模组，输出文件未改动）",
-                        currentStageName, completedMods, totalMods));
+                _bridge.FinalizeModPatchesBackground();
+                patchWatch.Stop();
 
-                    report(new PatchProgressSnapshot
-                    {
-                        Stage = PipelineStage.Cancelled,
-                        StageTitle = "已取消",
-                        CurrentModName = null,
-                        CompletedMods = completedMods,
-                        TotalMods = totalMods,
-                        PatchCompleted = patchCompleted,
-                        WriteSucceeded = false,
-                        DetailMessage = string.Format("已在「{0}」阶段安全取消，未改动输出文件。", currentStageName)
-                    });
+                // Stage 4.5: Post-Patch Validator Stage A (Pre-Write In-Memory Integrity Check & Auto-Healer)
+                currentStageName = Loc.Get("stage_validating");
+                validateWatch.Start();
+                var dirtyCodes = EngineHooks.GetDirtyCodes?.Invoke(_bridge.CurrentData);
+                var dirtyTables = EngineHooks.GetDirtyTables?.Invoke(_bridge.CurrentData);
+                stageAReport = PostPatchValidator.ValidateInMemory(_bridge.CurrentData, baseline, dirtyCodes, dirtyTables, autoHeal: true);
+                validateWatch.Stop();
 
-                    return new PipelineRunResult
-                    {
-                        Succeeded = false,
-                        Cancelled = true,
-                        PatchCompleted = patchCompleted,
-                        WriteSucceeded = false,
-                        AppliedModCount = completedMods,
-                        PatchElapsedMs = patchWatch.ElapsedMilliseconds,
-                        WriteElapsedMs = writeWatch.ElapsedMilliseconds,
-                        TotalElapsedMs = totalWatch.ElapsedMilliseconds,
-                        OutputPath = request.OutputDataPath,
-                        CancelledAtStage = currentStageName
-                    };
-                }
-                catch (Exception ex)
+                if (stageAReport.AutoHealedCodeEntries > 0)
                 {
-                    totalWatch.Stop();
-                    patchWatch.Stop();
-                    writeWatch.Stop();
-
-                    if (patchCompleted)
-                    {
-                        _bridge.LogError(ex, "补丁已完成，但文件写出阶段失败 (" + currentStageName + ")");
-                    }
-                    else
-                    {
-                        _bridge.LogError(ex, "补丁失败，步骤=" + currentStageName + (string.IsNullOrEmpty(currentModName) ? "" : "，模组=" + currentModName));
-                        _bridge.LogInfo("Failed patching vanilla");
-                    }
-
-                    string logPath = request.ResolveCurrentLogPath != null ? request.ResolveCurrentLogPath() : Path.GetFullPath("logs");
-                    var failure = new PipelineFailureInfo
-                    {
-                        StageName = currentStageName,
-                        ModName = currentModName,
-                        PatchWasCompleted = patchCompleted,
-                        ErrorSummary = ex.Message,
-                        ExceptionDetail = ex.ToString(),
-                        LogFilePath = logPath
-                    };
-
-                    report(new PatchProgressSnapshot
-                    {
-                        Stage = PipelineStage.Failed,
-                        StageTitle = patchCompleted ? "补丁已完成，但文件写出失败" : "补丁阶段失败",
-                        CurrentModName = currentModName,
-                        CompletedMods = completedMods,
-                        TotalMods = totalMods,
-                        PatchCompleted = patchCompleted,
-                        WriteSucceeded = false,
-                        DetailMessage = ex.Message
-                    });
-
-                    return new PipelineRunResult
-                    {
-                        Succeeded = false,
-                        PatchCompleted = patchCompleted,
-                        WriteSucceeded = false,
-                        AppliedModCount = completedMods,
-                        PatchElapsedMs = patchWatch.ElapsedMilliseconds,
-                        WriteElapsedMs = writeWatch.ElapsedMilliseconds,
-                        TotalElapsedMs = totalWatch.ElapsedMilliseconds,
-                        OutputPath = request.OutputDataPath,
-                        Failure = failure
-                    };
+                    _bridge.LogWarning($"[Validator] Stage A auto-healed {stageAReport.AutoHealedCodeEntries} CODE parent-child adjacency violations ({stageAReport.ElapsedMs} ms).");
                 }
-            });
+                foreach (var w in stageAReport.Warnings)
+                {
+                    _bridge.LogWarning("[Validator] " + w);
+                }
+                if (!stageAReport.Passed)
+                {
+                    throw new InvalidDataException("Post-Patch Validator Stage A blocked write:\n" + stageAReport.BuildSummary());
+                }
+                _bridge.LogInfo($"[Validator] Stage A passed in {stageAReport.ElapsedMs} ms.");
+
+                _bridge.LogInfo(string.Format("Patching lasts {{{0}}} ms", patchWatch.ElapsedMilliseconds));
+                _bridge.LogInfo("Successfully patch vanilla");
+
+                patchCompleted = true;
+                Report(new PatchProgressSnapshot
+                {
+                    Stage = PipelineStage.PatchCompleted,
+                    StageTitle = Loc.Get("stage_patched"),
+                    CompletedMods = completedMods,
+                    TotalMods = totalMods,
+                    PatchCompleted = true,
+                    DetailMessage = string.Format("{0} ({1:0.00}s)", Loc.Get("stage_patched"), patchWatch.ElapsedMilliseconds / 1000.0)
+                });
+
+                ct.ThrowIfCancellationRequested();
+
+                // Stage 5: Write patched data to a unique temp file, run Stage B binary smoke check, then atomically replace.
+                currentStageName = Loc.Get("stage_writing");
+                writeWatch.Start();
+                string outputPath = request.OutputDataPath;
+                string outputDir = Path.GetDirectoryName(outputPath);
+                if (!string.IsNullOrEmpty(outputDir) && !Directory.Exists(outputDir))
+                {
+                    Directory.CreateDirectory(outputDir);
+                }
+
+                _bridge.LogInfo("Writing patched game data: " + outputPath);
+                Report(new PatchProgressSnapshot
+                {
+                    Stage = PipelineStage.WritingFile,
+                    StageTitle = Loc.Get("stage_writing"),
+                    CompletedMods = completedMods,
+                    TotalMods = totalMods,
+                    PatchCompleted = true,
+                    OutputPath = outputPath,
+                    DetailMessage = Path.GetFileName(outputPath)
+                });
+
+                tempPath = outputPath + $".{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    using (_bridge.SubscribeFileMessages(msg =>
+                    {
+                        Report(new PatchProgressSnapshot
+                        {
+                            Stage = PipelineStage.WritingFile,
+                            StageTitle = Loc.Get("stage_writing"),
+                            CompletedMods = completedMods,
+                            TotalMods = totalMods,
+                            PatchCompleted = true,
+                            OutputPath = outputPath,
+                            DetailMessage = msg
+                        });
+                    }))
+                    {
+                        _bridge.WriteDataWinToTempBackground(tempPath, request.EnableL2FastIO, ct);
+                    }
+                }
+                catch
+                {
+                    _bridge.ClearFailedSaveDictionariesBackground();
+                    SafeFileIO.SafeDelete(tempPath);
+                    throw;
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    SafeFileIO.SafeDelete(tempPath);
+                    ct.ThrowIfCancellationRequested();
+                }
+
+                if (!File.Exists(tempPath))
+                {
+                    throw new IOException("Temporary output file was not generated: " + tempPath);
+                }
+
+                // Stage 5.5: Post-Patch Validator Stage B (Binary Smoke Check BEFORE touching outputPath!)
+                currentStageName = Loc.Get("stage_validating");
+                validateWatch.Start();
+                stageBReport = PostPatchValidator.ValidateWrittenBinary(tempPath);
+                validateWatch.Stop();
+                if (!stageBReport.Passed)
+                {
+                    SafeFileIO.SafeDelete(tempPath);
+                    throw new InvalidDataException("Post-Patch Validator Stage B blocked atomic swap (original data.win untouched):\n" + stageBReport.BuildSummary());
+                }
+                _bridge.LogInfo($"[Validator] Stage B binary check passed in {stageBReport.ElapsedMs} ms.");
+
+                // Save loot tables BEFORE atomic swap so a loot-table write failure never leaves a half-committed data.win.
+                currentStageName = Loc.Get("stage_saving_loot");
+                if (!string.IsNullOrEmpty(outputDir))
+                {
+                    _bridge.SaveLootTablesBackground(outputDir);
+                }
+
+                // Atomic replacement with Defender-lock retry
+                currentStageName = Loc.Get("stage_writing");
+                string backupPath = outputPath + ".msl_prev";
+                SafeFileIO.ReplaceWithRetry(tempPath, outputPath, backupPath);
+                tempPath = null; // Successfully moved
+
+                _bridge.SavedDataPath = outputPath;
+
+                var finalInfo = new FileInfo(outputPath);
+                if (!finalInfo.Exists || finalInfo.Length <= 0)
+                {
+                    throw new IOException("Output file verification failed (missing or 0 bytes): " + outputPath);
+                }
+
+                // Store validated build in L3 Full Build Cache for near-instant future replays
+                if (request.EnableL3PrefixCache && !string.IsNullOrEmpty(l3BuildCacheKey))
+                {
+                    MslFastIO.StoreFullBuildCache(l3BuildCacheKey, outputPath, outputDir, request.MslVersion, _bridge.LogInfo);
+                }
+
+                writeWatch.Stop();
+                totalWatch.Stop();
+
+                _bridge.LogInfo(string.Format("文件写出成功: {0} ({1:0.00} MB，写出耗时 {2} ms，总耗时 {3} ms)",
+                    outputPath, finalInfo.Length / (1024.0 * 1024.0), writeWatch.ElapsedMilliseconds, totalWatch.ElapsedMilliseconds));
+
+                Report(new PatchProgressSnapshot
+                {
+                    Stage = PipelineStage.WriteSucceeded,
+                    StageTitle = Loc.Get("stage_saved"),
+                    CompletedMods = completedMods,
+                    TotalMods = totalMods,
+                    PatchCompleted = true,
+                    WriteSucceeded = true,
+                    OutputPath = outputPath,
+                    OutputFileSize = finalInfo.Length,
+                    DetailMessage = Loc.Fmt("detail_saved_mb", Path.GetFileName(outputPath), finalInfo.Length / (1024.0 * 1024.0))
+                });
+
+                return new PipelineRunResult
+                {
+                    Succeeded = true,
+                    PatchCompleted = true,
+                    WriteSucceeded = true,
+                    AppliedModCount = completedMods,
+                    LoadBaseElapsedMs = loadBaseWatch.ElapsedMilliseconds,
+                    PatchElapsedMs = patchWatch.ElapsedMilliseconds,
+                    ValidateElapsedMs = validateWatch.ElapsedMilliseconds,
+                    WriteElapsedMs = writeWatch.ElapsedMilliseconds,
+                    TotalElapsedMs = totalWatch.ElapsedMilliseconds,
+                    OutputPath = outputPath,
+                    OutputFileSize = finalInfo.Length,
+                    StageAReport = stageAReport,
+                    StageBReport = stageBReport
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                totalWatch.Stop();
+                patchWatch.Stop();
+                writeWatch.Stop();
+                SafeFileIO.SafeDelete(tempPath);
+
+                _bridge.LogWarning(string.Format("用户已取消操作（停止阶段：{0}，已完成 {1}/{2} 个模组，输出文件未改动）",
+                    currentStageName, completedMods, totalMods));
+
+                Report(new PatchProgressSnapshot
+                {
+                    Stage = PipelineStage.Cancelled,
+                    StageTitle = Loc.Get("stage_cancelled"),
+                    CurrentModName = null,
+                    CompletedMods = completedMods,
+                    TotalMods = totalMods,
+                    PatchCompleted = patchCompleted,
+                    WriteSucceeded = false,
+                    DetailMessage = Loc.Fmt("detail_cancelled", currentStageName)
+                });
+
+                return new PipelineRunResult
+                {
+                    Succeeded = false,
+                    Cancelled = true,
+                    PatchCompleted = patchCompleted,
+                    WriteSucceeded = false,
+                    AppliedModCount = completedMods,
+                    LoadBaseElapsedMs = loadBaseWatch.ElapsedMilliseconds,
+                    PatchElapsedMs = patchWatch.ElapsedMilliseconds,
+                    ValidateElapsedMs = validateWatch.ElapsedMilliseconds,
+                    WriteElapsedMs = writeWatch.ElapsedMilliseconds,
+                    TotalElapsedMs = totalWatch.ElapsedMilliseconds,
+                    OutputPath = request.OutputDataPath,
+                    CancelledAtStage = currentStageName
+                };
+            }
+            catch (Exception ex)
+            {
+                totalWatch.Stop();
+                patchWatch.Stop();
+                writeWatch.Stop();
+                SafeFileIO.SafeDelete(tempPath);
+
+                if (patchCompleted)
+                {
+                    _bridge.LogError(ex, "补丁已完成，但文件写出或校验失败 (" + currentStageName + ")");
+                }
+                else
+                {
+                    _bridge.LogError(ex, "补丁失败，步骤=" + currentStageName + (string.IsNullOrEmpty(currentModName) ? "" : "，模组=" + currentModName));
+                    _bridge.LogInfo("Failed patching vanilla");
+                }
+
+                string logPath = request.ResolveCurrentLogPath != null
+                    ? request.ResolveCurrentLogPath()
+                    : Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "logs");
+
+                var failure = new PipelineFailureInfo
+                {
+                    StageName = currentStageName,
+                    ModName = currentModName,
+                    PatchWasCompleted = patchCompleted,
+                    ErrorSummary = ex.Message,
+                    ExceptionDetail = ex.ToString(),
+                    LogFilePath = logPath
+                };
+
+                Report(new PatchProgressSnapshot
+                {
+                    Stage = PipelineStage.Failed,
+                    StageTitle = patchCompleted ? Loc.Get("stage_failed_write") : Loc.Get("stage_failed_patch"),
+                    CurrentModName = currentModName,
+                    CompletedMods = completedMods,
+                    TotalMods = totalMods,
+                    PatchCompleted = patchCompleted,
+                    WriteSucceeded = false,
+                    DetailMessage = ex.Message
+                });
+
+                return new PipelineRunResult
+                {
+                    Succeeded = false,
+                    PatchCompleted = patchCompleted,
+                    WriteSucceeded = false,
+                    AppliedModCount = completedMods,
+                    LoadBaseElapsedMs = loadBaseWatch.ElapsedMilliseconds,
+                    PatchElapsedMs = patchWatch.ElapsedMilliseconds,
+                    ValidateElapsedMs = validateWatch.ElapsedMilliseconds,
+                    WriteElapsedMs = writeWatch.ElapsedMilliseconds,
+                    TotalElapsedMs = totalWatch.ElapsedMilliseconds,
+                    OutputPath = request.OutputDataPath,
+                    StageAReport = stageAReport,
+                    StageBReport = stageBReport,
+                    Failure = failure
+                };
+            }
+            finally
+            {
+                SafeFileIO.SafeDelete(tempPath);
+                _bridge.CleanupAfterRun(keepResidentBase: true);
+            }
         }
 
-        private static void SafeDeleteFile(string path)
+        private static void ValidateTargetDiskSpace(string basePath, string outputPath)
         {
+            if (string.IsNullOrWhiteSpace(outputPath)) return;
             try
             {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                string fullOut = Path.GetFullPath(outputPath);
+                string root = Path.GetPathRoot(fullOut);
+                if (string.IsNullOrEmpty(root)) return;
+
+                var drive = new DriveInfo(root);
+                if (!drive.IsReady) return;
+
+                long baseBytes = (!string.IsNullOrWhiteSpace(basePath) && File.Exists(basePath))
+                    ? new FileInfo(basePath).Length
+                    : 180L * 1024 * 1024;
+                long requiredBytes = (long)(baseBytes * 1.5) + (100L * 1024 * 1024);
+
+                if (drive.AvailableFreeSpace < requiredBytes)
                 {
-                    File.Delete(path);
+                    throw new IOException(Loc.Fmt("err_disk_space",
+                        requiredBytes / (1024.0 * 1024.0),
+                        drive.AvailableFreeSpace / (1024.0 * 1024.0)));
                 }
+            }
+            catch (IOException)
+            {
+                throw;
             }
             catch
             {
-                // Ignore cleanup failure.
+                // Ignore non-standard/UNC drive info errors.
+            }
+        }
+
+        private static void EnsureGameNotRunningInOutputDir(string outputPath)
+        {
+            if (string.IsNullOrWhiteSpace(outputPath)) return;
+            try
+            {
+                string outDir = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+                if (string.IsNullOrEmpty(outDir)) return;
+
+                var procs = Process.GetProcessesByName("StoneShard");
+                try
+                {
+                    for (int i = 0; i < procs.Length; i++)
+                    {
+                        var p = procs[i];
+                        try
+                        {
+                            string exePath = p.MainModule?.FileName;
+                            string exeDir = !string.IsNullOrEmpty(exePath) ? Path.GetDirectoryName(Path.GetFullPath(exePath)) : null;
+                            if (string.IsNullOrEmpty(exeDir) ||
+                                string.Equals(exeDir.TrimEnd('\\', '/'), outDir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                            {
+                                throw new IOException(Loc.Get("err_game_running"));
+                            }
+                        }
+                        catch (IOException)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
+                            // Access denied inspecting MainModule -> still warn/block if output file is locked.
+                        }
+                    }
+                }
+                finally
+                {
+                    for (int i = 0; i < procs.Length; i++) procs[i].Dispose();
+                }
+            }
+            catch (IOException)
+            {
+                throw;
+            }
+            catch
+            {
             }
         }
     }

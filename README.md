@@ -2,75 +2,70 @@
 
 English | [中文](README.zh-CN.md)
 
-**MSL-Super** is a much faster, non-blocking desktop workbench for **Stoneshard** built on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) (`v0.13.2.0` / UTMT `v0.6.1.0`).
+**MSL-Super (v2.0.0)** is a next-generation, self-contained **.NET 10** desktop workbench for **Stoneshard**, built on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) (`v0.13.2.0` / UTMT `v0.6.1.0`).
 
-It dramatically accelerates mod patching through `GlobalDecompileContext` reuse, guarded `DecompileLastGml` caching, and JIT-optimized `UndertaleModLib.dll`—and replaces the legacy freezing launcher with a responsive single-window workflow that backs up `vanilla.win` automatically and keeps every step clear at a glance.
+It completely overhauls the patching engine, compatibility layer, asset pipeline, and UI—delivering **4x–6x+ faster full rebuilds**, **up to ~300x+ instant cache replays (< 1s)**, full compatibility with both legacy `.NET 6` and modern `.NET 10` (MSL-E) mods (including GML 2.3 struct/lambda mods such as *HorseRiding*), and a two-stage integrity validator that prevents corrupted `data.win` writes.
 
 - **GitHub Releases**: https://github.com/Sars666/ModShardLauncherSuper/releases
 - **Nexus Mods**: https://www.nexusmods.com/stoneshard/mods/468
 
 ---
 
-## Why MSL-Super?
+## Why MSL-Super v2.0.0?
 
-| Pain Point in Original MSL | How MSL-Super Solves It |
+| Pain Point in Original MSL | How MSL-Super v2.0.0 Solves It |
 | --- | --- |
-| Very slow multi-mod patching (re-scans scripts on every GML read) | **Massive patching speedup**: reuses `GlobalDecompileContext`, caches `DecompileLastGml`, and enables JIT optimization in `UndertaleModLib.dll` |
+| Very slow multi-mod patching & O(N) linear scans | **Multi-layer L1/L2/L3 engine**: O(1) hash indexing, incremental `GlobalDecompileContext`, bytecode scanners, direct table read/write, WIC parallel texture pipeline, `.vidx`/`.mtex`/L3 caches (**4x–6x+** warm rebuilds, **< 1s / up to 390x** cached replays) |
+| Requires external .NET runtime & bloated ~218 MB bundle | **Self-contained .NET 10 single-file EXE (~77.6 MB)**: zero external .NET installation needed; runs `.NET 6` and `.NET 10` mods natively |
+| GML 2.3 struct / lambda mods (e.g. *HorseRiding*) corrupt `data.win` | Fixes `Msl.AddCode` / `Msl.AddFunction` / `Msl.AddNewEvent` ordering bugs, registers `GlobalInitScripts`, enforces strict parent-child `CODE` adjacency |
 | Window freezes ("Not Responding") during patching | Runs loading, patching, and saving off the UI thread—scroll logs, read mod info, resize, or cancel anytime |
-| Easy to accidentally re-patch a modded `data.win` | Auto-detects `data.win`, backs it up to `vanilla.win` on first run, and blocks overwriting your backup |
-| Save dialog only pops up after waiting for patching to finish | Shows input base file, apply order, and output target upfront—one click on **Apply Mods & Save** |
-| Hard to tell if patching failed or file writing failed | 5-step milestone bar clearly separates **Patched** from **File Saved**, with exact stage/mod/log diagnostics on error |
+| Easy to accidentally re-patch or overwrite `vanilla.win` | Scans for MSL patch sentinels before asynchronous `vanilla.win` backup; pre/post-write integrity validator blocks broken `data.win` writes |
 | Startup console black box & buried logs | Console-free GUI launch with a built-in color-coded live summary log and one-click Full Log toggle |
 
 ---
 
 ## Key Features
 
-- **Dramatically Faster Mod Patching**  
-  Eliminates repeated global script scans during GML decompilation via `GlobalDecompileContext` reuse, bytecode-verified `DecompileLastGml` caching, and JIT-optimized `UndertaleModLib.dll`. One-time decompiler warm-up is separated into the Prep stage so Mod #1 reports its true patch duration while producing byte-identical patched game data.
-- **Zero-Freeze Background Patching & Safe Cancellation**  
-  Base loading, decompiler pre-warming, mod patching, and file writing all run in the background. Track the active stage, current mod, completed count (`k / N`), elapsed timer, and real UTMT chunk messages without fake percentages—and click **Cancel** anytime to stop safely after the current step without touching your output file.
-- **One-Screen Workbench**  
-  Manage your base file, output path, searchable mod library (with **Expand / Collapse** for full unwrapped descriptions), numbered **Apply Order** queue (`Up / Down / Remove`), progress tracker, and resizable log drawer in one dark-slate window with native title bar controls.
-- **Automatic `vanilla.win` Backup & Atomic Saving**  
-  On first run, MSL-Super copies your untouched `data.win` to `vanilla.win` (verified by file size) before patching, then switches your base input to `vanilla.win` automatically. Output writes to a temporary file first and swaps atomically so a failed write or cancellation never corrupts your game file.
-- **Color-Coded Live Logs**  
-  Errors (red), warnings/cancellations (amber), completed milestones (green), and stage starts (blue) stream live and auto-scroll to the latest line. Switch to **Full Log**, copy, or open `logs/` anytime—complete raw logs remain untouched on disk.
-- **Live Trilingual Interface (中文 / English / Русский)**  
-  Click the gear icon at the top-right to switch languages instantaneously without restarting.
+- **Self-Contained .NET 10 Single-File Executable (~77.6 MB)**  
+  No separate .NET runtime required. Bundles everything into one compressed Windows x64 executable and natively supports both `.NET 6` and `.NET 10` / MSL-E `.sml` mods without dual-assembly loading bugs.
+- **Multi-Layer High-Speed Patching Engine**  
+  Replaces O(N) `ByName`/`MakeString`/`Variables` scans with O(1) indexes, removes inter-mod `GlobalDecompileContext` wipes, scans `GlobalInitScripts` and GML tables directly at bytecode level, packs textures in parallel with WIC + MaxRects + `.mtex` disk caching, and writes `data.win` via pre-allocated memory buffering (~5x faster disk output) plus persistent `.vidx` and L3 build caches.
+- **Broad Mod & MSL-E Compatibility Fixes**  
+  Fixes GML 2.3 struct/lambda `CODE` corruption, natively supports 4-section and 6-section (MSL-E) `.sml` archives (audio/font/shader), filters non-game source artwork (such as design sheets and `icon.png`), and uses read-shared file handles to prevent `.sml` locking errors.
+- **Two-Stage Post-Patch Integrity Validator & Safe `vanilla.win` Backup**  
+  Scans `data.win` for MSL patch sentinels before backing it up to `vanilla.win`. Before swapping `data.win`, Stage A validates and auto-heals `CODE` parent-child adjacency, checks branch targets, symbol references, texture bounds, and tables, and Stage B performs a fast binary `FORM`/chunk/`CODE` directory verification on the temp output.
+- **Zero-Freeze Single-Window Workbench & Live Trilingual UI (English / 中文 / Русский)**  
+  Searchable mod library, numbered **Apply Order** queue (`Up / Down / Remove`), 5-step milestone progress bar, resizable color-coded log drawer, safe **Cancel**, instantaneous language switching via **⚙**, and a **Force Cold Rebuild (Skip Cache)** option in **Settings → Engine & Diagnostics**.
 
 ---
 
 ## Quick Start
 
-1. Download the latest **`MSL-Super-v1.1.0-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
+1. Download **`MSL-Super-v2.0.0-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
 2. Place your `.sml` mods into `MSL-Super\Mods\`.
-3. Launch **`ModShardLauncherSuper.exe`**:
-   - Click the gear icon (**⚙**) at the top-right if you want to switch to **English** or **Русский**.
-   - On first run, both **Base Package** and **Output Location** auto-detect `data.win` and will automatically back up your original file to **`vanilla.win`**.
+3. Double-click **`ModShardLauncherSuper.exe`** (no separate .NET runtime needed):
+   - Click the gear icon (**⚙**) at the top-right to switch between **English**, **中文**, and **Русский**.
+   - On first run, both **Base Package** and **Output Location** auto-detect `data.win` and safely back up your clean original file to **`vanilla.win`**.
    - Check the mods you want, adjust **Apply Order** if needed, and click **Apply Mods & Save**.
 
 ---
 
 ## Building From Source
 
-No .NET SDK is required—only Windows built-in `.NET Framework 4.x csc.exe`, PowerShell, and Python 3.
+Requires **.NET 10 SDK** (`net10.0-windows`) and PowerShell on Windows x64:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\patch-source\build-standalone.ps1 `
-    -BaseDir "<path-to-upstream-MSL-folder>" `
-    -OutDir "<path-to-output-folder>"
+powershell -ExecutionPolicy Bypass -File .\patch-source\build-super.ps1
 ```
 
-Source files in `patch-source/`:
-- `Loc.cs` — Trilingual localization table (`zh` / `en` / `ru`)
-- `MslBridge.cs` — Reflection bridge to MSL / UTMT / Serilog
-- `WorkbenchModels.cs` — View models & `WorkbenchSettings.json` persistence
-- `PatchPipeline.cs` — Thread-safe background load, pre-warm, patch, cancel, and atomic save pipeline
-- `LogStore.cs` — Live `FileStream.Length` disk log reader & milestone summarizer
-- `WorkbenchWindow.cs` — Unified WPF workbench, Mod Sources, and Settings views
-- `patch-workbench.ps1` — Mono.Cecil IL patcher (embeds `MslWorkbench.dll` & fixes worker-thread error paths in `ModFile.GetFile`/`GetCode`)
-- `bundle.py` — .NET single-file bundle extractor/re-embedder (`--windows-gui`)
+Key modules in `patch-source/`:
+- `MslSuperHost/` — `.NET 10` self-contained WPF entry host & single-file packager
+- `MslSuperBuilder/` — `Mono.Cecil` trampoline & hook injector
+- `MslCompatEngine.cs` / `MslECompat.cs` — `AddCode`/`AddFunction` fixes, `GlobalInitScripts` registration, native 4/6-section `.sml` reader
+- `MslFastTextureLoader.cs` — Parallel WIC texture decoder, MaxRects packer & `.mtex` cache
+- `MslFastIndex.cs` / `MslFastDecompile.cs` / `MslFastTableEngine.cs` / `MslFastIO.cs` — L1/L2/L3 performance engine
+- `PostPatchValidator.cs` — Stage A in-memory validator/healer & Stage B binary integrity gate
+- `PatchPipeline.cs` / `WorkbenchWindow.cs` / `WorkbenchModels.cs` / `LogStore.cs` / `Loc.cs` — Non-blocking workbench UI, logging & localization
 
 ---
 

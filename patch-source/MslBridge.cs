@@ -4,7 +4,15 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
+using ModShardLauncher;
+using ModShardLauncher.Mods;
+using Serilog;
+using UndertaleModLib;
+using UndertaleModLib.Models;
+using UndertaleModLib.Util;
 
 namespace MslWorkbench
 {
@@ -16,7 +24,7 @@ namespace MslWorkbench
 
     public sealed class ModInfoSnapshot
     {
-        public object RawModFile;
+        public ModFile RawModFile;
         public string Name;
         public string Version;
         public string Path;
@@ -29,6 +37,27 @@ namespace MslWorkbench
         public bool IsEnabled;
     }
 
+    /// <summary>
+    /// Decoupled registration point so perf-engine (L1/L2/L3) and compat-auditor hooks
+    /// plug cleanly into PatchPipeline / MslBridge without cross-file merge conflicts.
+    /// </summary>
+    public static class EngineHooks
+    {
+        public static Func<string, bool, bool> TryAcquireResidentBase;
+        public static Action<UndertaleData, string, bool> OnBaseLoaded;
+        public static Action<UndertaleData> OnPatchRunStart;
+        public static Action<bool> OnPatchRunFinished;
+        public static Action<IReadOnlyList<ModFile>, CancellationToken> StartTexturePreload;
+        public static Func<UndertaleData, ISet<UndertaleCode>> GetDirtyCodes;
+        public static Func<UndertaleData, ISet<string>> GetDirtyTables;
+        public static Func<UndertaleData, string, IReadOnlyList<ModFile>, bool, int> TryReplayPrefixCache;
+        public static Action<UndertaleData, string, IReadOnlyList<ModFile>, int> SavePrefixCheckpoint;
+        public static Func<UndertaleData, string, bool, CancellationToken, bool> TryFastWriteDataWin;
+        public static Action<bool> SetEnableL2FastIO;
+        public static Action<bool> SetForceColdRebuild;
+        public static Action ClearAllRuntimeCaches;
+    }
+
     public sealed class MslBridge
     {
         private const BindingFlags AnyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -39,280 +68,126 @@ namespace MslWorkbench
         public string MslVersion { get; private set; }
         public string UtmtVersion { get; private set; }
 
-        private readonly Type _mainType;
-        private readonly Type _dataLoaderType;
-        private readonly Type _modLoaderType;
-        private readonly Type _modFileType;
-        private readonly Type _modType;
-        private readonly Type _weaponType;
-        private readonly Type _mslType;
-        private readonly Type _logUtilsType;
-        private readonly Type _lootUtilsType;
-        private readonly Type _contextMenuUtilsType;
-        private readonly Type _textureLoaderType;
-        private readonly Type _patchStatusType;
-        private readonly Type _serilogLogType;
-
         private readonly FieldInfo _mainModPageField;
         private readonly FieldInfo _mainModSourcePageField;
         private readonly FieldInfo _mainSettingsPageField;
-        private readonly FieldInfo _mainSettingsField;
         private readonly MethodInfo _mainLogModListMethod;
-
-        private readonly FieldInfo _dataField;
-        private readonly FieldInfo _dataPathField;
-        private readonly FieldInfo _savedDataPathField;
-        private readonly FieldInfo _exportPathField;
-        private readonly FieldInfo _lastCountContextField;
-        private readonly EventInfo _fileMessageEvent;
-        private readonly MethodInfo _loadUmtMethod;
-        private readonly MethodInfo _saveTempWithUmtMethod;
-        private readonly MethodInfo _exportItemsMethod;
-
-        private readonly FieldInfo _creditsField;
-        private readonly FieldInfo _disclaimersField;
-        private readonly FieldInfo _menusField;
-        private readonly MethodInfo _modLoaderInitMethod;
-        private readonly MethodInfo _modLoaderLoadFilesMethod;
-        private readonly MethodInfo _modLoaderPatchInnerFileMethod;
-        private readonly MethodInfo _modLoaderLoadWeaponMethod;
-
-        private readonly MethodInfo _logUtilsInjectLogMethod;
-        private readonly MethodInfo _lootUtilsResetMethod;
-        private readonly MethodInfo _lootUtilsInjectMethod;
-        private readonly MethodInfo _lootUtilsSaveMethod;
-        private readonly MethodInfo _contextReadLastMethod;
-        private readonly MethodInfo _textureLoadMethod;
-
         private readonly MethodInfo _mslResetFastContextMethod;
-        private readonly MethodInfo _mslGetStringGmlMethod;
-        private readonly MethodInfo _mslAddDisclaimerRoomMethod;
-        private readonly MethodInfo _mslChainDisclaimerRoomsMethod;
-        private readonly MethodInfo _mslCreateMenuMethod;
-        private readonly MethodInfo _mslAddFunctionMethod;
 
-        private readonly FieldInfo _modFileNameField;
-        private readonly FieldInfo _modFilePathField;
-        private readonly FieldInfo _modFileAssemblyField;
-        private readonly PropertyInfo _modFileVersionProp;
-        private readonly PropertyInfo _modFileInstanceProp;
-        private readonly PropertyInfo _modFileIsEnabledProp;
-        private readonly PropertyInfo _modFilePatchStatusProp;
-        private readonly PropertyInfo _modFileIconProp;
-        private readonly MethodInfo _modPatchModMethod;
-        private readonly PropertyInfo _modAuthorProp;
-        private readonly PropertyInfo _modVersionProp;
-        private readonly PropertyInfo _modTargetVersionProp;
-        private readonly PropertyInfo _modDescProp;
-        private readonly PropertyInfo _modShortDescProp;
+        // Cached reflective handles ONLY for non-public (private/internal) members in ModShardLauncher.dll
+        private static readonly FieldInfo DataPathField = typeof(DataLoader).GetField("dataPath", AnyStatic);
+        private static readonly FieldInfo SavedDataPathField = typeof(DataLoader).GetField("savedDataPath", AnyStatic);
+        private static readonly FieldInfo ExportPathField = typeof(DataLoader).GetField("exportPath", AnyStatic);
+        private static readonly MethodInfo LoadUmtMethod = typeof(DataLoader).GetMethod("LoadUmt", AnyStatic);
+        private static readonly MethodInfo ExportItemsMethod = typeof(DataLoader).GetMethod("ExportItems", AnyStatic);
+        private static readonly EventInfo FileMessageEventInfo = typeof(DataLoader).GetEvent("FileMessageEvent", AnyStatic);
 
-        private readonly PropertyInfo _modInfosModsProp;
-        private readonly PropertyInfo _modSourceInfosListProp;
-        private readonly PropertyInfo _modSourceNameProp;
-        private readonly PropertyInfo _modSourcePathProp;
-        private readonly MethodInfo _utilsPackerPackMethod;
-        private readonly FieldInfo _userSettingsLanguageField;
-        private readonly FieldInfo _userSettingsEnableModsField;
-        private readonly MethodInfo _userSettingsChangeLanguageMethod;
-        private readonly MethodInfo _userSettingsSaveMethod;
+        private static readonly FieldInfo CreditsField = typeof(ModLoader).GetField("Credits", AnyStatic);
+        private static readonly FieldInfo DisclaimersField = typeof(ModLoader).GetField("Disclaimers", AnyStatic);
+        private static readonly FieldInfo MenusField = typeof(ModLoader).GetField("Menus", AnyStatic);
+        private static readonly MethodInfo PatchInnerFileMethod = typeof(ModLoader).GetMethod("PatchInnerFile", AnyStatic);
 
-        private readonly MethodInfo _logInfoStringMethod;
-        private readonly MethodInfo _logWarnStringMethod;
-        private readonly MethodInfo _logErrorExStringMethod;
+        private static readonly MethodInfo AddDisclaimerRoomMethod = typeof(Msl).GetMethod("AddDisclaimerRoom", AnyStatic);
+        private static readonly MethodInfo ChainDisclaimerRoomsMethod = typeof(Msl).GetMethod("ChainDisclaimerRooms", AnyStatic);
+        private static readonly MethodInfo CreateMenuMethod = typeof(Msl).GetMethod("CreateMenu", AnyStatic);
 
-        private readonly Type _undertaleIoType;
-        private readonly PropertyInfo _undertaleIoIsDictClearedProp;
-        private readonly FieldInfo _undertaleDataFormField;
-        private readonly FieldInfo _undertaleFormChunksField;
-        private readonly Type _undertaleListChunkInterface;
-        private readonly MethodInfo _clearIndexDictMethod;
+        private static readonly MethodInfo ReadLastContextIndexMethod =
+            typeof(DataLoader).Assembly.GetType("ModShardLauncher.ContextMenuUtils")?.GetMethod("ReadLastContextIndex", AnyStatic);
+
+        private readonly Dictionary<string, ValidationBaseline> _baselineCache = new Dictionary<string, ValidationBaseline>(StringComparer.OrdinalIgnoreCase);
+
+        static MslBridge()
+        {
+            // Ensure perf-engine + compat texture preload hooks are always wired.
+            MslFastIO.RegisterEngineHooks();
+            EngineHooks.StartTexturePreload = (mods, ct) =>
+            {
+                if (mods != null && mods.Count > 0)
+                {
+                    _ = MslFastTextureLoader.PreloadTexturesAsync(mods);
+                }
+            };
+        }
 
         public MslBridge(Window mainWindow)
         {
-            if (mainWindow == null) throw new ArgumentNullException("mainWindow");
+            if (mainWindow == null) throw new ArgumentNullException(nameof(mainWindow));
             MainWindow = mainWindow;
-            _mainType = mainWindow.GetType();
-            MslAssembly = _mainType.Assembly;
+            var mainType = mainWindow.GetType();
+            MslAssembly = mainType.Assembly;
 
-            MslVersion = (string)RequireField(_mainType, "mslVersion", AnyInstance).GetValue(mainWindow) ?? "unknown";
-            UtmtVersion = (string)RequireField(_mainType, "utmtlibVersion", AnyInstance).GetValue(mainWindow) ?? "unknown";
+            MslVersion = (mainType.GetField("mslVersion", AnyInstance)?.GetValue(mainWindow) as string) ?? "v2.0.0-super";
+            UtmtVersion = (mainType.GetField("utmtlibVersion", AnyInstance)?.GetValue(mainWindow) as string)
+                ?? (typeof(UndertaleCode).Assembly.GetName().Version?.ToString() ?? "0.6.1");
 
-            _dataLoaderType = RequireType("ModShardLauncher.DataLoader");
-            _modLoaderType = RequireType("ModShardLauncher.ModLoader");
-            _modFileType = RequireType("ModShardLauncher.ModFile");
-            _modType = RequireType("ModShardLauncher.Mods.Mod");
-            _weaponType = RequireType("ModShardLauncher.Mods.Weapon");
-            _mslType = RequireType("ModShardLauncher.Msl");
-            _logUtilsType = RequireType("ModShardLauncher.LogUtils");
-            _lootUtilsType = RequireType("ModShardLauncher.LootUtils");
-            _contextMenuUtilsType = RequireType("ModShardLauncher.ContextMenuUtils");
-            _textureLoaderType = RequireType("ModShardLauncher.TextureLoader");
-            _patchStatusType = RequireType("ModShardLauncher.PatchStatus");
-
-            _mainModPageField = RequireField(_mainType, "ModPage", AnyInstance);
-            _mainModSourcePageField = RequireField(_mainType, "ModSourcePage", AnyInstance);
-            _mainSettingsPageField = RequireField(_mainType, "SettingsPage", AnyInstance);
-            _mainSettingsField = RequireField(_mainType, "Settings", AnyStatic);
-            _mainLogModListMethod = RequireMethod(_mainType, "LogModList", AnyInstance);
-
-            _dataField = RequireField(_dataLoaderType, "data", AnyStatic);
-            _dataPathField = RequireField(_dataLoaderType, "dataPath", AnyStatic);
-            _savedDataPathField = RequireField(_dataLoaderType, "savedDataPath", AnyStatic);
-            _exportPathField = RequireField(_dataLoaderType, "exportPath", AnyStatic);
-            _lastCountContextField = RequireField(_dataLoaderType, "LastCountContext", AnyStatic);
-            _fileMessageEvent = _dataLoaderType.GetEvent("FileMessageEvent", AnyStatic);
-            _loadUmtMethod = RequireMethod(_dataLoaderType, "LoadUmt", AnyStatic);
-            _saveTempWithUmtMethod = RequireMethod(_dataLoaderType, "SaveTempWithUmt", AnyStatic);
-            _exportItemsMethod = RequireMethod(_dataLoaderType, "ExportItems", AnyStatic);
-
-            _creditsField = RequireField(_modLoaderType, "Credits", AnyStatic);
-            _disclaimersField = RequireField(_modLoaderType, "Disclaimers", AnyStatic);
-            _menusField = RequireField(_modLoaderType, "Menus", AnyStatic);
-            _modLoaderInitMethod = RequireMethod(_modLoaderType, "Initalize", AnyStatic);
-            _modLoaderLoadFilesMethod = RequireMethod(_modLoaderType, "LoadFiles", AnyStatic);
-            _modLoaderPatchInnerFileMethod = RequireMethod(_modLoaderType, "PatchInnerFile", AnyStatic);
-            _modLoaderLoadWeaponMethod = RequireMethod(_modLoaderType, "LoadWeapon", AnyStatic);
-
-            _logUtilsInjectLogMethod = RequireMethod(_logUtilsType, "InjectLog", AnyStatic);
-            _lootUtilsResetMethod = RequireMethod(_lootUtilsType, "ResetLootTables", AnyStatic);
-            _lootUtilsInjectMethod = RequireMethod(_lootUtilsType, "InjectLootScripts", AnyStatic);
-            _lootUtilsSaveMethod = RequireMethod(_lootUtilsType, "SaveLootTables", AnyStatic);
-            _contextReadLastMethod = RequireMethod(_contextMenuUtilsType, "ReadLastContextIndex", AnyStatic);
-            _textureLoadMethod = RequireMethod(_textureLoaderType, "LoadTextures", AnyStatic);
-
-            _mslResetFastContextMethod = _mslType.GetMethod("ResetFastDecompileContext", AnyStatic);
-            _mslGetStringGmlMethod = _mslType.GetMethod("GetStringGMLFromFile", AnyStatic, null, new[] { typeof(string) }, null);
-            _mslAddDisclaimerRoomMethod = RequireMethod(_mslType, "AddDisclaimerRoom", AnyStatic);
-            _mslChainDisclaimerRoomsMethod = RequireMethod(_mslType, "ChainDisclaimerRooms", AnyStatic);
-            _mslCreateMenuMethod = RequireMethod(_mslType, "CreateMenu", AnyStatic);
-            _mslAddFunctionMethod = _mslType.GetMethods(AnyStatic).First(m =>
-                m.Name == "AddFunction" &&
-                m.GetParameters().Length == 2 &&
-                m.GetParameters()[0].ParameterType == typeof(string) &&
-                m.GetParameters()[1].ParameterType == typeof(string));
-
-            _modFileNameField = RequireField(_modFileType, "Name", AnyInstance);
-            _modFilePathField = RequireField(_modFileType, "Path", AnyInstance);
-            _modFileAssemblyField = RequireField(_modFileType, "Assembly", AnyInstance);
-            _modFileVersionProp = RequireProp(_modFileType, "Version");
-            _modFileInstanceProp = RequireProp(_modFileType, "instance");
-            _modFileIsEnabledProp = RequireProp(_modFileType, "isEnabled");
-            _modFilePatchStatusProp = RequireProp(_modFileType, "PatchStatus");
-            _modFileIconProp = RequireProp(_modFileType, "Icon");
-            _modPatchModMethod = RequireMethod(_modType, "PatchMod", AnyInstance);
-            _modAuthorProp = _modType.GetProperty("Author", AnyInstance);
-            _modVersionProp = _modType.GetProperty("Version", AnyInstance);
-            _modTargetVersionProp = _modType.GetProperty("TargetVersion", AnyInstance);
-            _modDescProp = _modType.GetProperty("Description", AnyInstance);
-            _modShortDescProp = _modType.GetProperty("ShortDesc", AnyInstance);
-
-            var modInfosType = RequireType("ModShardLauncher.Controls.ModInfos");
-            _modInfosModsProp = RequireProp(modInfosType, "Mods");
-
-            var modSourceInfosType = RequireType("ModShardLauncher.Controls.ModSourceInfos");
-            _modSourceInfosListProp = RequireProp(modSourceInfosType, "ModSources");
-            var modSourceType = RequireType("ModShardLauncher.ModSource");
-            _modSourceNameProp = RequireProp(modSourceType, "Name");
-            _modSourcePathProp = RequireProp(modSourceType, "Path");
-            var utilsPackerType = RequireType("ModShardLauncher.UtilsPacker");
-            _utilsPackerPackMethod = RequireMethod(utilsPackerType, "Pack", AnyStatic);
-
-            var userSettingsType = RequireType("ModShardLauncher.UserSettings");
-            _userSettingsLanguageField = RequireField(userSettingsType, "Language", AnyInstance);
-            _userSettingsEnableModsField = RequireField(userSettingsType, "EnableMods", AnyInstance);
-            _userSettingsChangeLanguageMethod = RequireMethod(userSettingsType, "ChangeLanguage", AnyStatic);
-            _userSettingsSaveMethod = RequireMethod(userSettingsType, "SaveSettings", AnyInstance);
-
-            _serilogLogType = AppDomain.CurrentDomain.GetAssemblies()
-                .Select(a => a.GetType("Serilog.Log", false))
-                .FirstOrDefault(t => t != null);
-            if (_serilogLogType != null)
-            {
-                _logInfoStringMethod = _serilogLogType.GetMethod("Information", new[] { typeof(string) });
-                _logWarnStringMethod = _serilogLogType.GetMethod("Warning", new[] { typeof(string) });
-                _logErrorExStringMethod = _serilogLogType.GetMethod("Error", new[] { typeof(Exception), typeof(string) });
-            }
-
-            var umtAssembly = _dataField.FieldType.Assembly;
-            _undertaleIoType = umtAssembly.GetType("UndertaleModLib.UndertaleIO", false);
-            if (_undertaleIoType != null)
-            {
-                _undertaleIoIsDictClearedProp = _undertaleIoType.GetProperty("IsDictionaryCleared", AnyStatic);
-            }
-            _undertaleDataFormField = _dataField.FieldType.GetField("FORM", AnyInstance);
-            if (_undertaleDataFormField != null)
-            {
-                _undertaleFormChunksField = _undertaleDataFormField.FieldType.GetField("Chunks", AnyInstance);
-            }
-            _undertaleListChunkInterface = umtAssembly.GetType("UndertaleModLib.IUndertaleListChunk", false);
-            if (_undertaleListChunkInterface != null)
-            {
-                _clearIndexDictMethod = _undertaleListChunkInterface.GetMethod("ClearIndexDict", AnyInstance);
-            }
+            _mainModPageField = mainType.GetField("ModPage", AnyInstance);
+            _mainModSourcePageField = mainType.GetField("ModSourcePage", AnyInstance);
+            _mainSettingsPageField = mainType.GetField("SettingsPage", AnyInstance);
+            _mainLogModListMethod = mainType.GetMethod("LogModList", AnyInstance);
+            _mslResetFastContextMethod = typeof(Msl).GetMethod("ResetFastDecompileContext", AnyStatic);
         }
 
-        public bool HasFastDecompileCache
+        private MslBridge()
         {
-            get { return _mslResetFastContextMethod != null; }
+            MainWindow = null;
+            MslAssembly = typeof(ModLoader).Assembly;
+            MslVersion = "v2.0.0-super";
+            UtmtVersion = typeof(UndertaleCode).Assembly.GetName().Version?.ToString() ?? "0.6.1";
+            _mslResetFastContextMethod = typeof(Msl).GetMethod("ResetFastDecompileContext", AnyStatic);
         }
 
-        public object GetModSourcePage()
-        {
-            return _mainModSourcePageField.GetValue(MainWindow);
-        }
+        public static MslBridge CreateHeadless() => new MslBridge();
 
-        public object GetSettingsPage()
-        {
-            return _mainSettingsPageField.GetValue(MainWindow);
-        }
+        public bool HasFastDecompileCache => true;
+
+        public UndertaleData CurrentData => DataLoader.data;
 
         public bool IsDataLoaded()
         {
-            var data = _dataField.GetValue(null);
-            if (data == null || _undertaleDataFormField == null) return false;
-            return _undertaleDataFormField.GetValue(data) != null;
+            var data = DataLoader.data;
+            return data != null && data.FORM != null;
         }
 
         public string LoadedDataPath
         {
-            get { return _dataPathField.GetValue(null) as string; }
-            set { _dataPathField.SetValue(null, value); }
+            get => DataPathField?.GetValue(null) as string;
+            set => DataPathField?.SetValue(null, value);
         }
 
         public string SavedDataPath
         {
-            get { return _savedDataPathField.GetValue(null) as string; }
-            set { _savedDataPathField.SetValue(null, value); }
+            get => SavedDataPathField?.GetValue(null) as string;
+            set => SavedDataPathField?.SetValue(null, value);
         }
 
         public List<ModInfoSnapshot> ReadLoadedModsOnUiThread()
         {
             var result = new List<ModInfoSnapshot>();
-            var modPage = _mainModPageField.GetValue(MainWindow);
-            if (modPage == null) return result;
-            var mods = _modInfosModsProp.GetValue(modPage, null) as IEnumerable;
+            if (MainWindow == null || _mainModPageField == null) return result;
+            var modPage = _mainModPageField.GetValue(MainWindow) as ModShardLauncher.Controls.ModInfos;
+            var mods = modPage?.Mods;
             if (mods == null) return result;
 
             foreach (var modFile in mods)
             {
                 if (modFile == null) continue;
-                var instance = _modFileInstanceProp.GetValue(modFile, null);
+                var instance = modFile.instance;
                 var snap = new ModInfoSnapshot
                 {
                     RawModFile = modFile,
-                    Name = (_modFileNameField.GetValue(modFile) as string) ?? "",
-                    Version = (_modFileVersionProp.GetValue(modFile, null) as string) ?? "",
-                    Path = (_modFilePathField.GetValue(modFile) as string) ?? "",
-                    IconBytes = _modFileIconProp.GetValue(modFile, null) as byte[],
-                    IsEnabled = Convert.ToBoolean(_modFileIsEnabledProp.GetValue(modFile, null))
+                    Name = modFile.Name ?? "",
+                    Version = modFile.Version ?? "",
+                    Path = modFile.Path ?? "",
+                    IconBytes = modFile.Icon,
+                    IsEnabled = modFile.isEnabled
                 };
                 if (instance != null)
                 {
-                    snap.Author = SafePropString(_modAuthorProp, instance);
-                    snap.ModVersion = SafePropString(_modVersionProp, instance);
-                    snap.TargetVersion = SafePropString(_modTargetVersionProp, instance);
-                    snap.Description = SafePropString(_modDescProp, instance);
-                    snap.ShortDesc = SafePropString(_modShortDescProp, instance);
+                    snap.Author = SafeString(() => instance.Author);
+                    snap.ModVersion = SafeString(() => instance.Version);
+                    snap.TargetVersion = SafeString(() => instance.TargetVersion);
+                    snap.Description = SafeString(() => instance.Description);
+                    snap.ShortDesc = SafeString(() => instance.ShortDesc);
                 }
                 result.Add(snap);
             }
@@ -322,17 +197,17 @@ namespace MslWorkbench
         public List<ModSourceSnapshot> ReadModSourcesOnUiThread()
         {
             var result = new List<ModSourceSnapshot>();
-            var page = _mainModSourcePageField.GetValue(MainWindow);
-            if (page == null) return result;
-            var sources = _modSourceInfosListProp.GetValue(page, null) as IEnumerable;
+            if (MainWindow == null || _mainModSourcePageField == null) return result;
+            var page = _mainModSourcePageField.GetValue(MainWindow) as ModShardLauncher.Controls.ModSourceInfos;
+            var sources = page?.ModSources;
             if (sources == null) return result;
             foreach (var s in sources)
             {
                 if (s == null) continue;
                 result.Add(new ModSourceSnapshot
                 {
-                    Name = (_modSourceNameProp.GetValue(s, null) as string) ?? "",
-                    Path = (_modSourcePathProp.GetValue(s, null) as string) ?? ""
+                    Name = s.Name ?? "",
+                    Path = s.Path ?? ""
                 });
             }
             return result;
@@ -340,151 +215,164 @@ namespace MslWorkbench
 
         public bool PackModSourceBackground(string sourcePath)
         {
-            return Convert.ToBoolean(InvokeUnwrapped(_utilsPackerPackMethod, null, new object[] { sourcePath }));
+            return UtilsPacker.Pack(sourcePath);
         }
 
         public string GetUserLanguage()
         {
-            var settings = _mainSettingsField.GetValue(null);
-            if (settings == null) return "English";
-            return (_userSettingsLanguageField.GetValue(settings) as string) ?? "English";
+            var settings = Main.Settings;
+            if (settings == null) return "Chinese";
+            return settings.Language ?? "Chinese";
         }
 
         public void ChangeLanguageOnUiThread(int index)
         {
-            InvokeUnwrapped(_userSettingsChangeLanguageMethod, null, new object[] { index });
-            var settings = _mainSettingsField.GetValue(null);
-            if (settings != null)
+            UserSettings.ChangeLanguage(index);
+            if (Main.Settings != null)
             {
-                InvokeUnwrapped(_userSettingsSaveMethod, settings, null);
+                SafeSettings.SaveSettings(Main.Settings);
             }
         }
 
         public void ReloadModFilesOnUiThread()
         {
-            InvokeUnwrapped(_modLoaderLoadFilesMethod, null, null);
+            ModLoader.LoadFiles();
         }
 
-        public void SyncEnabledModsAndSaveSettingsOnUiThread(IList<object> orderedAllModFiles, IList<string> enabledNames)
+        public void SyncEnabledModsAndSaveSettingsOnUiThread(IList<ModFile> orderedAllModFiles, IList<string> enabledNames)
         {
-            var modPage = _mainModPageField.GetValue(MainWindow);
-            var list = modPage != null ? _modInfosModsProp.GetValue(modPage, null) as IList : null;
-            if (list != null && orderedAllModFiles != null)
+            if (MainWindow != null && _mainModPageField != null)
             {
-                list.Clear();
-                foreach (var mf in orderedAllModFiles)
+                var modPage = _mainModPageField.GetValue(MainWindow) as ModShardLauncher.Controls.ModInfos;
+                var list = modPage?.Mods;
+                if (list != null && orderedAllModFiles != null)
                 {
-                    list.Add(mf);
+                    list.Clear();
+                    foreach (var mf in orderedAllModFiles) list.Add(mf);
                 }
-            }
 
-            var enabledSet = new HashSet<string>(enabledNames, StringComparer.OrdinalIgnoreCase);
-            if (list != null)
-            {
-                foreach (var mf in list)
+                var enabledSet = new HashSet<string>(enabledNames, StringComparer.OrdinalIgnoreCase);
+                if (list != null)
                 {
-                    var name = (_modFileNameField.GetValue(mf) as string) ?? "";
-                    _modFileIsEnabledProp.SetValue(mf, enabledSet.Contains(name), null);
-                }
-            }
-
-            var settings = _mainSettingsField.GetValue(null);
-            if (settings != null)
-            {
-                var enableMods = _userSettingsEnableModsField.GetValue(settings) as IList;
-                if (enableMods != null)
-                {
-                    enableMods.Clear();
-                    foreach (var name in enabledNames)
+                    foreach (var mf in list)
                     {
-                        enableMods.Add(name);
+                        mf.isEnabled = enabledSet.Contains(mf.Name ?? "");
                     }
                 }
-                InvokeUnwrapped(_userSettingsSaveMethod, settings, null);
+            }
+
+            var settings = Main.Settings;
+            if (settings != null)
+            {
+                if (settings.EnableMods == null) settings.EnableMods = new List<string>();
+                settings.EnableMods.Clear();
+                foreach (var name in enabledNames) settings.EnableMods.Add(name);
+                SafeSettings.SaveSettings(settings);
             }
         }
 
-        public void SetModPatchStatus(object modFile, int statusValue)
+        public void SetModPatchStatus(ModFile modFile, int statusValue)
         {
-            var enumVal = Enum.ToObject(_patchStatusType, statusValue);
-            _modFilePatchStatusProp.SetValue(modFile, enumVal, null);
+            if (modFile == null) return;
+            modFile.PatchStatus = (PatchStatus)statusValue;
         }
 
-        public bool LoadBaseFileBackground(string filename)
+        public bool LoadBaseFileBackground(string filename, bool forceCold = false)
         {
-            _dataPathField.SetValue(null, filename);
-            _exportPathField.SetValue(null, System.IO.Path.Combine(Directory.GetCurrentDirectory(), "export"));
-            bool hadWarnings = Convert.ToBoolean(InvokeUnwrapped(_loadUmtMethod, null, new object[] { filename }));
-            InvokeUnwrapped(_modLoaderInitMethod, null, null);
-            InvokeUnwrapped(_lootUtilsResetMethod, null, null);
-            int lastCtx = Convert.ToInt32(InvokeUnwrapped(_contextReadLastMethod, null, null));
-            _lastCountContextField.SetValue(null, lastCtx);
-            InvokeUnwrapped(_exportItemsMethod, null, new object[] { false });
+            string launcherDir = WorkbenchConfig.GetLauncherDirectory();
+            DataPathField?.SetValue(null, filename);
+            ExportPathField?.SetValue(null, Path.Combine(launcherDir, "export"));
+
+            if (!forceCold && EngineHooks.TryAcquireResidentBase != null && EngineHooks.TryAcquireResidentBase(filename, false))
+            {
+                ModLoader.Initalize();
+                LootUtils.ResetLootTables();
+                if (ReadLastContextIndexMethod != null)
+                {
+                    DataLoader.LastCountContext = Convert.ToInt32(InvokeUnwrapped(ReadLastContextIndexMethod, null, null));
+                }
+                EngineHooks.OnBaseLoaded?.Invoke(DataLoader.data, filename, false);
+                return false;
+            }
+
+            bool hadWarnings = Convert.ToBoolean(InvokeUnwrapped(LoadUmtMethod, null, new object[] { filename }));
+            ModLoader.Initalize();
+            LootUtils.ResetLootTables();
+            if (ReadLastContextIndexMethod != null)
+            {
+                DataLoader.LastCountContext = Convert.ToInt32(InvokeUnwrapped(ReadLastContextIndexMethod, null, null));
+            }
+            InvokeUnwrapped(ExportItemsMethod, null, new object[] { false });
+            EngineHooks.OnBaseLoaded?.Invoke(DataLoader.data, filename, forceCold);
             return hadWarnings;
+        }
+
+        public ValidationBaseline GetOrCaptureBaseline(string basePath, UndertaleData cleanBaseData, bool forceCold)
+        {
+            if (cleanBaseData == null) return null;
+            if (!forceCold && !string.IsNullOrEmpty(basePath) && _baselineCache.TryGetValue(basePath, out var cached))
+            {
+                return cached;
+            }
+            var captured = ValidationBaseline.Capture(cleanBaseData);
+            if (!string.IsNullOrEmpty(basePath))
+            {
+                _baselineCache[basePath] = captured;
+            }
+            return captured;
         }
 
         public void ResetFastDecompileContext()
         {
             if (_mslResetFastContextMethod != null)
             {
-                InvokeUnwrapped(_mslResetFastContextMethod, null, null);
+                _mslResetFastContextMethod.Invoke(null, null);
             }
         }
 
         public void PreparePatchEnvironmentBackground()
         {
-            InvokeUnwrapped(_logUtilsInjectLogMethod, null, null);
-            InvokeUnwrapped(_modLoaderPatchInnerFileMethod, null, null);
-            ResetFastDecompileContext();
-            ClearStaticList(_creditsField);
-            ClearStaticList(_disclaimersField);
-            ClearStaticList(_menusField);
-        }
+            // Clear ALL per-run static containers so cancelled/failed runs can never leak into subsequent runs.
+            ClearStaticList(CreditsField);
+            ClearStaticList(DisclaimersField);
+            ClearStaticList(MenusField);
+            ModLoader.ScriptCallbacks?.Clear();
+            LootUtils.ResetLootTables();
+            ClearTextureLoaderStatics();
 
-        public void WarmupDecompilerBackground()
-        {
-            if (_mslGetStringGmlMethod == null) return;
-            // Decompiling a standard game script that resolves global functions triggers the one-time
-            // GlobalDecompileContext global-script scan & UTMT Decompiler JIT warm-up before Mod #1 runs.
-            string[] candidates = { "gml_Object_o_inv_slot_Step_2", "gml_Object_o_msl_log_Create_0" };
-            for (int i = 0; i < candidates.Length; i++)
+            // Idempotent log injection (safe even if base already contains log helper).
+            if (!SafeSettings.IsLogAlreadyInjected())
             {
-                try
-                {
-                    InvokeUnwrapped(_mslGetStringGmlMethod, null, new object[] { candidates[i] });
-                    return;
-                }
-                catch
-                {
-                    // Try next candidate if script is absent in a custom data.win.
-                }
+                LogUtils.InjectLog();
             }
+            InvokeUnwrapped(PatchInnerFileMethod, null, null);
+            EngineHooks.OnPatchRunStart?.Invoke(DataLoader.data);
         }
 
-        public void ApplySingleModBackground(object modFile, bool resetContextBeforeMod)
+        public void ApplySingleModBackground(ModFile modFile)
         {
-            InvokeUnwrapped(_textureLoadMethod, null, new object[] { modFile });
-            var instance = _modFileInstanceProp.GetValue(modFile, null);
+            if (modFile == null) throw new ArgumentNullException(nameof(modFile));
+            TextureLoader.LoadTextures(modFile);
+            var instance = modFile.instance;
             if (instance == null)
             {
-                throw new InvalidOperationException("Mod instance is null.");
+                throw new InvalidOperationException("Mod instance is null for " + modFile.Name);
             }
-            if (resetContextBeforeMod)
-            {
-                ResetFastDecompileContext();
-            }
-            InvokeUnwrapped(_modPatchModMethod, instance, null);
 
-            var assembly = _modFileAssemblyField.GetValue(modFile) as Assembly;
+            // NOTE: Intentionally do NOT call ResetFastDecompileContext() between mods!
+            // MslFastDecompile incrementally invalidates only mutated scripts.
+            instance.PatchMod();
+
+            var assembly = modFile.Assembly;
             if (assembly != null)
             {
                 var types = assembly.GetTypes();
                 for (int i = 0; i < types.Length; i++)
                 {
                     var t = types[i];
-                    if (!t.IsAbstract && t.IsSubclassOf(_weaponType))
+                    if (!t.IsAbstract && t.IsSubclassOf(typeof(Weapon)))
                     {
-                        InvokeUnwrapped(_modLoaderLoadWeaponMethod, null, new object[] { t });
+                        ModLoader.LoadWeapon(t);
                     }
                 }
             }
@@ -492,108 +380,147 @@ namespace MslWorkbench
 
         public void FinalizeModPatchesBackground()
         {
-            ResetFastDecompileContext();
-
             var modNames = new List<string>();
             var authors = new List<string>();
-            var credits = _creditsField.GetValue(null) as IEnumerable;
-            if (credits != null)
+            if (CreditsField?.GetValue(null) is IList<(string, string[])> credits)
             {
-                foreach (var entry in credits)
+                for (int i = 0; i < credits.Count; i++)
                 {
-                    if (entry == null) continue;
-                    var entryType = entry.GetType();
-                    var f1 = entryType.GetField("Item1");
-                    var f2 = entryType.GetField("Item2");
-                    if (f1 != null)
+                    var entry = credits[i];
+                    modNames.Add(entry.Item1);
+                    if (entry.Item2 != null)
                     {
-                        var name = f1.GetValue(entry) as string;
-                        modNames.Add(name);
-                    }
-                    if (f2 != null)
-                    {
-                        var arr = f2.GetValue(entry) as IEnumerable<string>;
-                        if (arr != null)
-                        {
-                            foreach (var a in arr) authors.Add(a);
-                        }
+                        for (int j = 0; j < entry.Item2.Length; j++) authors.Add(entry.Item2[j]);
                     }
                 }
             }
 
-            InvokeUnwrapped(_mslAddDisclaimerRoomMethod, null, new object[]
-            {
-                modNames.ToArray(),
-                authors.Distinct().ToArray()
-            });
-            InvokeUnwrapped(_mslChainDisclaimerRoomsMethod, null, new object[] { _disclaimersField.GetValue(null) });
-            InvokeUnwrapped(_mslCreateMenuMethod, null, new object[] { _menusField.GetValue(null) });
-            InvokeUnwrapped(_mslAddFunctionMethod, null, new object[]
-            {
-                "function msl_always_true() {\n    return true;\n}",
-                "msl_always_true"
-            });
-            InvokeUnwrapped(_lootUtilsInjectMethod, null, null);
+            InvokeUnwrapped(AddDisclaimerRoomMethod, null, new object[] { modNames.ToArray(), authors.Distinct().ToArray() });
+            InvokeUnwrapped(ChainDisclaimerRoomsMethod, null, new object[] { DisclaimersField?.GetValue(null) });
+            InvokeUnwrapped(CreateMenuMethod, null, new object[] { MenusField?.GetValue(null) });
+            Msl.AddFunction("function msl_always_true() {\n    return true;\n}", "msl_always_true");
+            LootUtils.InjectLootScripts();
         }
 
         public void LogModListOnUiThread()
         {
-            InvokeUnwrapped(_mainLogModListMethod, MainWindow, null);
+            if (MainWindow != null && _mainLogModListMethod != null)
+            {
+                _mainLogModListMethod.Invoke(MainWindow, null);
+            }
         }
 
-        public void SaveTempWithUmtBackground(string outputPath)
+        public void WriteDataWinToTempBackground(string tempPath, bool enableL2FastIO, CancellationToken ct)
         {
-            InvokeUnwrapped(_saveTempWithUmtMethod, null, new object[] { outputPath });
+            ct.ThrowIfCancellationRequested();
+
+            if (EngineHooks.TryFastWriteDataWin != null &&
+                EngineHooks.TryFastWriteDataWin(DataLoader.data, tempPath, enableL2FastIO, ct))
+            {
+                return;
+            }
+
+            // Standard buffered + cancellable write path (L1 fallback)
+            try
+            {
+                using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 4 * 1024 * 1024))
+                using (var cancellable = new CancellableWriteStream(fs, ct))
+                {
+                    UndertaleIO.Write(cancellable, DataLoader.data, msg =>
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        RaiseFileMessage(msg);
+                    });
+                }
+            }
+            finally
+            {
+                QoiConverter.ClearSharedBuffer();
+            }
         }
 
         public void SaveLootTablesBackground(string outputDirectory)
         {
-            InvokeUnwrapped(_lootUtilsSaveMethod, null, new object[] { outputDirectory });
+            LootUtils.SaveLootTables(outputDirectory);
         }
 
         public void ClearFailedSaveDictionariesBackground()
         {
             try
             {
-                if (_undertaleIoIsDictClearedProp != null && Convert.ToBoolean(_undertaleIoIsDictClearedProp.GetValue(null, null)))
+                if (!UndertaleIO.IsDictionaryCleared)
                 {
-                    return;
-                }
-                var data = _dataField.GetValue(null);
-                if (data == null || _undertaleDataFormField == null || _undertaleFormChunksField == null || _clearIndexDictMethod == null)
-                {
-                    return;
-                }
-                var form = _undertaleDataFormField.GetValue(data);
-                if (form == null) return;
-                var chunksDict = _undertaleFormChunksField.GetValue(form) as IDictionary;
-                if (chunksDict == null) return;
-                foreach (var val in chunksDict.Values)
-                {
-                    if (val != null && _undertaleListChunkInterface != null && _undertaleListChunkInterface.IsInstanceOfType(val))
+                    var data = DataLoader.data;
+                    if (data?.FORM?.Chunks != null)
                     {
-                        _clearIndexDictMethod.Invoke(val, null);
+                        foreach (var chunk in data.FORM.Chunks.Values)
+                        {
+                            if (chunk is IUndertaleListChunk listChunk)
+                            {
+                                listChunk.ClearIndexDict();
+                            }
+                        }
                     }
-                }
-                if (_undertaleIoIsDictClearedProp != null)
-                {
-                    _undertaleIoIsDictClearedProp.SetValue(null, true, null);
+                    UndertaleIO.IsDictionaryCleared = true;
                 }
             }
             catch
             {
-                // Ignore secondary cleanup errors during save failure recovery.
+            }
+            finally
+            {
+                try { QoiConverter.ClearSharedBuffer(); } catch { }
+            }
+        }
+
+        public void CleanupAfterRun(bool keepResidentBase)
+        {
+            try
+            {
+                ClearTextureLoaderStatics();
+                QoiConverter.ClearSharedBuffer();
+                EngineHooks.OnPatchRunFinished?.Invoke(keepResidentBase);
+            }
+            catch
+            {
+            }
+        }
+
+        private static void ClearTextureLoaderStatics()
+        {
+            try
+            {
+                var stField = typeof(TextureLoader).GetField("SourceTextures", AnyStatic);
+                (stField?.GetValue(null) as IList)?.Clear();
+                var atField = typeof(TextureLoader).GetField("Atlasses", AnyStatic);
+                (atField?.GetValue(null) as IList)?.Clear();
+            }
+            catch
+            {
+            }
+        }
+
+        private static void RaiseFileMessage(string msg)
+        {
+            try
+            {
+                var evtField = typeof(DataLoader).GetField("FileMessageEvent", AnyStatic);
+                var del = evtField?.GetValue(null) as Delegate;
+                del?.DynamicInvoke(msg);
+            }
+            catch
+            {
             }
         }
 
         public IDisposable SubscribeFileMessages(Action<string> handler)
         {
-            if (_fileMessageEvent == null || handler == null) return NoopDisposable.Instance;
+            if (handler == null || FileMessageEventInfo == null) return NoopDisposable.Instance;
             try
             {
-                var del = Delegate.CreateDelegate(_fileMessageEvent.EventHandlerType, handler.Target, handler.Method);
-                _fileMessageEvent.AddEventHandler(null, del);
-                return new EventSubscription(_fileMessageEvent, del);
+                var del = Delegate.CreateDelegate(FileMessageEventInfo.EventHandlerType, handler.Target, handler.Method);
+                FileMessageEventInfo.AddEventHandler(null, del);
+                return new EventSubscription(FileMessageEventInfo, del);
             }
             catch
             {
@@ -601,52 +528,17 @@ namespace MslWorkbench
             }
         }
 
-        public void LogInfo(string message)
-        {
-            if (_logInfoStringMethod != null)
-            {
-                _logInfoStringMethod.Invoke(null, new object[] { message });
-            }
-        }
-
-        public void LogWarning(string message)
-        {
-            if (_logWarnStringMethod != null)
-            {
-                _logWarnStringMethod.Invoke(null, new object[] { message });
-            }
-        }
-
-        public void LogError(Exception ex, string message)
-        {
-            if (_logErrorExStringMethod != null)
-            {
-                _logErrorExStringMethod.Invoke(null, new object[] { ex, message });
-            }
-        }
-
         private static void ClearStaticList(FieldInfo field)
         {
+            if (field == null) return;
             var list = field.GetValue(null) as IList;
-            if (list != null)
-            {
-                list.Clear();
-            }
-            else
-            {
-                field.SetValue(null, Activator.CreateInstance(field.FieldType));
-            }
-        }
-
-        private static string SafePropString(PropertyInfo prop, object instance)
-        {
-            if (prop == null || instance == null) return "";
-            try { return (prop.GetValue(instance, null) as string) ?? ""; }
-            catch { return ""; }
+            if (list != null) list.Clear();
+            else field.SetValue(null, Activator.CreateInstance(field.FieldType));
         }
 
         private static object InvokeUnwrapped(MethodInfo method, object target, object[] args)
         {
+            if (method == null) return null;
             try
             {
                 return method.Invoke(target, args);
@@ -658,32 +550,14 @@ namespace MslWorkbench
             }
         }
 
-        private Type RequireType(string fullName)
-        {
-            var t = MslAssembly.GetType(fullName, false);
-            if (t == null) throw new InvalidOperationException("Required MSL type not found: " + fullName);
-            return t;
-        }
+        public void LogInfo(string message) => Log.Information(message);
+        public void LogWarning(string message) => Log.Warning(message);
+        public void LogError(Exception ex, string message) => Log.Error(ex, message);
 
-        private static FieldInfo RequireField(Type type, string name, BindingFlags flags)
+        private static string SafeString(Func<string> getter)
         {
-            var f = type.GetField(name, flags);
-            if (f == null) throw new InvalidOperationException("Required field not found: " + type.FullName + "." + name);
-            return f;
-        }
-
-        private static PropertyInfo RequireProp(Type type, string name)
-        {
-            var p = type.GetProperty(name, AnyInstance | AnyStatic);
-            if (p == null) throw new InvalidOperationException("Required property not found: " + type.FullName + "." + name);
-            return p;
-        }
-
-        private static MethodInfo RequireMethod(Type type, string name, BindingFlags flags)
-        {
-            var m = type.GetMethod(name, flags);
-            if (m == null) throw new InvalidOperationException("Required method not found: " + type.FullName + "." + name);
-            return m;
+            try { return getter() ?? ""; }
+            catch { return ""; }
         }
 
         private sealed class NoopDisposable : IDisposable
@@ -708,8 +582,7 @@ namespace MslWorkbench
             {
                 if (_disposed) return;
                 _disposed = true;
-                try { _evt.RemoveEventHandler(null, _del); }
-                catch { }
+                try { _evt.RemoveEventHandler(null, _del); } catch { }
             }
         }
     }

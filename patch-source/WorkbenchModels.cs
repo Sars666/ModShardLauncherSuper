@@ -5,8 +5,12 @@ using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
+using System.Threading;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using ModShardLauncher;
+using Newtonsoft.Json;
+using Serilog;
 
 namespace MslWorkbench
 {
@@ -35,6 +39,20 @@ namespace MslWorkbench
 
     public sealed class ModEntryViewModel : INotifyPropertyChanged
     {
+        private static readonly Brush BrushMissing = Freeze(205, 92, 92);
+        private static readonly Brush BrushPending = Freeze(154, 163, 184);
+        private static readonly Brush BrushRunning = Freeze(235, 184, 82);
+        private static readonly Brush BrushSucceeded = Freeze(84, 198, 132);
+        private static readonly Brush BrushFailed = Freeze(232, 99, 99);
+        private static readonly Brush BrushIdle = Freeze(138, 148, 170);
+
+        private static Brush Freeze(byte r, byte g, byte b)
+        {
+            var br = new SolidColorBrush(Color.FromRgb(r, g, b));
+            br.Freeze();
+            return br;
+        }
+
         private bool _isSelected;
         private bool _canEditSelection = true;
         private bool _isExpanded;
@@ -56,77 +74,75 @@ namespace MslWorkbench
 
         public bool CanEditSelection
         {
-            get { return _canEditSelection; }
+            get => _canEditSelection;
             set
             {
                 if (_canEditSelection == value) return;
                 _canEditSelection = value;
-                OnPropertyChanged("CanEditSelection");
+                OnPropertyChanged(nameof(CanEditSelection));
             }
         }
 
         public bool IsSelected
         {
-            get { return _isSelected; }
+            get => _isSelected;
             set
             {
                 if (_isSelected == value) return;
                 _isSelected = value;
-                OnPropertyChanged("IsSelected");
+                OnPropertyChanged(nameof(IsSelected));
             }
         }
 
         public int OrderNumber
         {
-            get { return _orderNumber; }
+            get => _orderNumber;
             set
             {
                 if (_orderNumber == value) return;
                 _orderNumber = value;
-                OnPropertyChanged("OrderNumber");
-                OnPropertyChanged("OrderLabel");
+                OnPropertyChanged(nameof(OrderNumber));
+                OnPropertyChanged(nameof(OrderLabel));
             }
         }
 
-        public string OrderLabel
-        {
-            get { return _orderNumber > 0 ? "#" + _orderNumber : ""; }
-        }
+        public string OrderLabel => _orderNumber > 0 ? "#" + _orderNumber : "";
 
         public bool FileExists
         {
-            get { return _fileExists; }
+            get => _fileExists;
             set
             {
                 if (_fileExists == value) return;
                 _fileExists = value;
-                OnPropertyChanged("FileExists");
-                OnPropertyChanged("StatusText");
+                OnPropertyChanged(nameof(FileExists));
+                OnPropertyChanged(nameof(StatusText));
+                OnPropertyChanged(nameof(StatusBrush));
             }
         }
 
         public ModRunState RunState
         {
-            get { return _runState; }
+            get => _runState;
             set
             {
                 if (_runState == value) return;
                 _runState = value;
-                OnPropertyChanged("RunState");
-                OnPropertyChanged("StatusText");
-                OnPropertyChanged("StatusBrush");
+                OnPropertyChanged(nameof(RunState));
+                OnPropertyChanged(nameof(StatusText));
+                OnPropertyChanged(nameof(StatusBrush));
             }
         }
 
         public long ElapsedMs
         {
-            get { return _elapsedMs; }
+            get => _elapsedMs;
             set
             {
                 if (_elapsedMs == value) return;
                 _elapsedMs = value;
-                OnPropertyChanged("ElapsedMs");
-                OnPropertyChanged("StatusText");
+                OnPropertyChanged(nameof(ElapsedMs));
+                OnPropertyChanged(nameof(StatusText));
             }
         }
 
@@ -158,15 +174,15 @@ namespace MslWorkbench
 
         public bool IsExpanded
         {
-            get { return _isExpanded; }
+            get => _isExpanded;
             set
             {
                 if (_isExpanded == value) return;
                 _isExpanded = value;
-                OnPropertyChanged("IsExpanded");
-                OnPropertyChanged("ExpandButtonText");
-                OnPropertyChanged("SummaryVisibility");
-                OnPropertyChanged("FullDescriptionVisibility");
+                OnPropertyChanged(nameof(IsExpanded));
+                OnPropertyChanged(nameof(ExpandButtonText));
+                OnPropertyChanged(nameof(SummaryVisibility));
+                OnPropertyChanged(nameof(FullDescriptionVisibility));
             }
         }
 
@@ -200,40 +216,22 @@ namespace MslWorkbench
             }
         }
 
-        public bool HasFullDescription
-        {
-            get { return !string.IsNullOrEmpty(FullDescriptionText); }
-        }
+        public bool HasFullDescription => !string.IsNullOrEmpty(FullDescriptionText);
 
-        public System.Windows.Visibility ExpandButtonVisibility
-        {
-            get { return HasFullDescription ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed; }
-        }
+        public System.Windows.Visibility ExpandButtonVisibility =>
+            HasFullDescription ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
 
-        public string ExpandButtonText
-        {
-            get { return _isExpanded ? Loc.Get("expand_close") : Loc.Get("expand_open"); }
-        }
+        public string ExpandButtonText => _isExpanded ? Loc.Get("expand_close") : Loc.Get("expand_open");
 
-        public System.Windows.Visibility SummaryVisibility
-        {
-            get
-            {
-                return (!_isExpanded && !string.IsNullOrEmpty(SummaryText))
-                    ? System.Windows.Visibility.Visible
-                    : System.Windows.Visibility.Collapsed;
-            }
-        }
+        public System.Windows.Visibility SummaryVisibility =>
+            (!_isExpanded && !string.IsNullOrEmpty(SummaryText))
+                ? System.Windows.Visibility.Visible
+                : System.Windows.Visibility.Collapsed;
 
-        public System.Windows.Visibility FullDescriptionVisibility
-        {
-            get
-            {
-                return (_isExpanded && HasFullDescription)
-                    ? System.Windows.Visibility.Visible
-                    : System.Windows.Visibility.Collapsed;
-            }
-        }
+        public System.Windows.Visibility FullDescriptionVisibility =>
+            (_isExpanded && HasFullDescription)
+                ? System.Windows.Visibility.Visible
+                : System.Windows.Visibility.Collapsed;
 
         private static bool IsPlaceholderText(string text)
         {
@@ -261,25 +259,25 @@ namespace MslWorkbench
 
         public void RefreshLocalizedProperties()
         {
-            OnPropertyChanged("Subtitle");
-            OnPropertyChanged("ExtraMetaText");
-            OnPropertyChanged("ExpandButtonText");
-            OnPropertyChanged("StatusText");
+            OnPropertyChanged(nameof(Subtitle));
+            OnPropertyChanged(nameof(ExtraMetaText));
+            OnPropertyChanged(nameof(ExpandButtonText));
+            OnPropertyChanged(nameof(StatusText));
         }
 
         public Brush StatusBrush
         {
             get
             {
-                if (!FileExists) return Brushes.IndianRed;
-                switch (_runState)
+                if (!FileExists) return BrushMissing;
+                return _runState switch
                 {
-                    case ModRunState.Pending: return new SolidColorBrush(Color.FromRgb(154, 163, 184));
-                    case ModRunState.Running: return new SolidColorBrush(Color.FromRgb(235, 184, 82));
-                    case ModRunState.Succeeded: return new SolidColorBrush(Color.FromRgb(84, 198, 132));
-                    case ModRunState.Failed: return new SolidColorBrush(Color.FromRgb(232, 99, 99));
-                    default: return new SolidColorBrush(Color.FromRgb(138, 148, 170));
-                }
+                    ModRunState.Pending => BrushPending,
+                    ModRunState.Running => BrushRunning,
+                    ModRunState.Succeeded => BrushSucceeded,
+                    ModRunState.Failed => BrushFailed,
+                    _ => BrushIdle
+                };
             }
         }
 
@@ -293,6 +291,7 @@ namespace MslWorkbench
                     var bmp = new BitmapImage();
                     bmp.BeginInit();
                     bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.DecodePixelWidth = 68; // Avoid wasting VRAM on oversized 2K mod icons
                     bmp.StreamSource = ms;
                     bmp.EndInit();
                     bmp.Freeze();
@@ -308,13 +307,13 @@ namespace MslWorkbench
         public event PropertyChangedEventHandler PropertyChanged;
         public void OnPropertyChanged(string name)
         {
-            var handler = PropertyChanged;
-            if (handler != null) handler(this, new PropertyChangedEventArgs(name));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         }
     }
 
     public sealed class PatchProgressSnapshot
     {
+        public long RunGeneration;
         public PipelineStage Stage;
         public string StageTitle;
         public string CurrentModName;
@@ -346,18 +345,24 @@ namespace MslWorkbench
         public bool PatchCompleted;
         public bool WriteSucceeded;
         public int AppliedModCount;
+        public long LoadBaseElapsedMs;
         public long PatchElapsedMs;
+        public long ValidateElapsedMs;
         public long WriteElapsedMs;
         public long TotalElapsedMs;
         public string OutputPath;
         public long OutputFileSize;
         public string CancelledAtStage;
+        public ValidationReport StageAReport;
+        public ValidationReport StageBReport;
         public PipelineFailureInfo Failure;
     }
 
     [DataContract]
     public sealed class WorkbenchConfig
     {
+        private static readonly object SaveLock = new object();
+
         [DataMember]
         public string BaseDataPath { get; set; }
 
@@ -366,6 +371,9 @@ namespace MslWorkbench
 
         [DataMember]
         public List<string> EnabledModsOrder { get; set; }
+
+        [DataMember]
+        public bool ForceColdRebuild { get; set; }
 
         public WorkbenchConfig()
         {
@@ -376,16 +384,20 @@ namespace MslWorkbench
         {
             try
             {
-                var proc = System.Diagnostics.Process.GetCurrentProcess();
-                if (proc != null && proc.MainModule != null && !string.IsNullOrEmpty(proc.MainModule.FileName))
+                var procPath = Environment.ProcessPath;
+                if (!string.IsNullOrEmpty(procPath))
                 {
-                    var dir = Path.GetDirectoryName(proc.MainModule.FileName);
+                    var dir = Path.GetDirectoryName(procPath);
                     if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) return dir;
                 }
             }
             catch
             {
-                // Fall back to current working directory.
+            }
+            var baseDir = AppContext.BaseDirectory;
+            if (!string.IsNullOrEmpty(baseDir) && Directory.Exists(baseDir))
+            {
+                return baseDir.TrimEnd('\\', '/');
             }
             return Directory.GetCurrentDirectory();
         }
@@ -415,28 +427,256 @@ namespace MslWorkbench
             }
             catch
             {
-                // Ignore malformed settings file and fall back to defaults.
+                // Backup corrupt settings and fall back cleanly.
+                try
+                {
+                    var path = GetConfigPath();
+                    if (File.Exists(path))
+                    {
+                        File.Copy(path, path + ".corrupt", overwrite: true);
+                    }
+                }
+                catch { }
             }
             return new WorkbenchConfig();
         }
 
         public void Save()
         {
+            lock (SaveLock)
+            {
+                try
+                {
+                    var path = GetConfigPath();
+                    using (var ms = new MemoryStream())
+                    {
+                        var serializer = new DataContractJsonSerializer(typeof(WorkbenchConfig));
+                        serializer.WriteObject(ms, this);
+                        var json = Encoding.UTF8.GetString(ms.ToArray());
+                        SafeFileIO.WriteAllTextAtomic(path, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    }
+                }
+                catch
+                {
+                    // Best-effort persistence.
+                }
+            }
+        }
+    }
+
+    public static class SafeFileIO
+    {
+        public static void WriteAllTextAtomic(string path, string content, Encoding encoding)
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            string tmp = path + $".{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try
             {
-                var path = GetConfigPath();
-                using (var ms = new MemoryStream())
+                File.WriteAllText(tmp, content, encoding);
+                ReplaceWithRetry(tmp, path, backupPath: null);
+            }
+            catch
+            {
+                SafeDelete(tmp);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Atomic file replacement using Win32 File.Replace when target exists (with exponential backoff
+        /// retries for transient Windows Defender / indexer locks), or File.Move(..., overwrite: true) otherwise.
+        /// Never leaves the target missing on failure.
+        /// </summary>
+        public static void ReplaceWithRetry(string sourceTempPath, string destPath, string backupPath, int maxAttempts = 4)
+        {
+            int delayMs = 150;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
                 {
-                    var serializer = new DataContractJsonSerializer(typeof(WorkbenchConfig));
-                    serializer.WriteObject(ms, this);
-                    var json = Encoding.UTF8.GetString(ms.ToArray());
-                    File.WriteAllText(path, json, Encoding.UTF8);
+                    if (File.Exists(destPath))
+                    {
+                        if (!string.IsNullOrEmpty(backupPath))
+                        {
+                            SafeDelete(backupPath);
+                            File.Replace(sourceTempPath, destPath, backupPath, ignoreMetadataErrors: true);
+                            SafeDelete(backupPath);
+                        }
+                        else
+                        {
+                            File.Move(sourceTempPath, destPath, overwrite: true);
+                        }
+                    }
+                    else
+                    {
+                        File.Move(sourceTempPath, destPath, overwrite: true);
+                    }
+                    return;
+                }
+                catch (IOException) when (attempt < maxAttempts)
+                {
+                    Thread.Sleep(delayMs);
+                    delayMs *= 2;
+                }
+                catch (UnauthorizedAccessException) when (attempt < maxAttempts)
+                {
+                    Thread.Sleep(delayMs);
+                    delayMs *= 2;
+                }
+            }
+        }
+
+        public static void SafeDelete(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    File.Delete(path);
                 }
             }
             catch
             {
-                // Best-effort persistence.
             }
+        }
+    }
+
+    /// <summary>
+    /// Thread-safe, atomic, corruption-resilient Settings.json loader/saver and idempotent LogUtils trampoline.
+    /// Replaces ModShardLauncher.UserSettings.LoadSettings / SaveSettings via Cecil trampoline.
+    /// </summary>
+    public static class SafeSettings
+    {
+        private static readonly object SettingsLock = new object();
+
+        public static string GetSettingsPath()
+        {
+            return Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "Settings.json");
+        }
+
+        public static void LoadSettings()
+        {
+            lock (SettingsLock)
+            {
+                var path = GetSettingsPath();
+                if (!File.Exists(path)) return;
+                try
+                {
+                    string json = File.ReadAllText(path, Encoding.UTF8);
+                    var parsed = JsonConvert.DeserializeObject<UserSettings>(json);
+                    if (parsed == null)
+                    {
+                        throw new InvalidDataException("Settings.json deserialized to null.");
+                    }
+                    if (parsed.EnableMods == null)
+                    {
+                        parsed.EnableMods = new List<string>();
+                    }
+                    Main.Settings = parsed;
+                    try { UserSettings.CheckLog(parsed.EnableLogger); } catch { }
+                }
+                catch (Exception ex)
+                {
+                    try { File.Copy(path, path + ".corrupt", overwrite: true); } catch { }
+                    Main.Settings = new UserSettings();
+                    try { Log.Warning(ex, "Settings.json was corrupted and backed up to Settings.json.corrupt; using defaults."); } catch { }
+                }
+            }
+        }
+
+        public static void SaveSettings(UserSettings settings)
+        {
+            if (settings == null) return;
+            lock (SettingsLock)
+            {
+                try
+                {
+                    string json = JsonConvert.SerializeObject(settings);
+                    SafeFileIO.WriteAllTextAtomic(GetSettingsPath(), json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                }
+                catch (Exception ex)
+                {
+                    try { Log.Warning(ex, "Failed to save Settings.json"); } catch { }
+                }
+            }
+        }
+
+        public static bool IsLogAlreadyInjected()
+        {
+            var data = DataLoader.data;
+            if (data?.GameObjects == null) return false;
+            for (int i = 0; i < data.GameObjects.Count; i++)
+            {
+                var name = data.GameObjects[i]?.Name?.Content;
+                if (string.Equals(name, "o_msl_log", StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Wraps a Stream to allow millisecond-responsive cancellation during UndertaleIO.Write.
+    /// </summary>
+    public sealed class CancellableWriteStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly CancellationToken _ct;
+        private int _writeCalls;
+
+        public CancellableWriteStream(Stream inner, CancellationToken ct)
+        {
+            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+            _ct = ct;
+        }
+
+        public override bool CanRead => _inner.CanRead;
+        public override bool CanSeek => _inner.CanSeek;
+        public override bool CanWrite => _inner.CanWrite;
+        public override long Length => _inner.Length;
+        public override long Position
+        {
+            get => _inner.Position;
+            set => _inner.Position = value;
+        }
+
+        public override void Flush()
+        {
+            _ct.ThrowIfCancellationRequested();
+            _inner.Flush();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+
+        public override void SetLength(long value) => _inner.SetLength(value);
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if ((++_writeCalls & 0x3FF) == 0) _ct.ThrowIfCancellationRequested();
+            _inner.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if ((++_writeCalls & 0x3FF) == 0) _ct.ThrowIfCancellationRequested();
+            _inner.Write(buffer);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            if ((++_writeCalls & 0xFFF) == 0) _ct.ThrowIfCancellationRequested();
+            _inner.WriteByte(value);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _inner.Dispose();
+            base.Dispose(disposing);
         }
     }
 }

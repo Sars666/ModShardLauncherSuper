@@ -52,6 +52,7 @@ namespace MslWorkbench
         private static readonly Brush StatusBlueBg = FreezeBrush(31, 52, 82);
         private static readonly Brush StatusBlueFg = FreezeBrush(122, 184, 255);
         private static readonly Brush StatusNeutralBg = FreezeBrush(42, 47, 64);
+        private static readonly Brush LogDefaultFg = FreezeBrush(218, 224, 238);
 
         private readonly Window _owner;
         private readonly MslBridge _bridge;
@@ -78,6 +79,10 @@ namespace MslWorkbench
         private CancellationTokenSource _activeCts;
         private DispatcherTimer _uiTimer;
         private LogSnapshot _lastLogSnapshot;
+        private long _currentRunGeneration;
+        private int _logRefreshRunning;
+        private CheckBox _forceColdCheckBox;
+        private Paragraph _summaryParagraph;
 
         // UI elements
         private Grid _workbenchView;
@@ -152,7 +157,7 @@ namespace MslWorkbench
             _owner = owner;
             _bridge = new MslBridge(owner);
             _pipeline = new PatchPipeline(_bridge);
-            _logStore = new LogStore(Path.Combine(Directory.GetCurrentDirectory(), "logs"));
+            _logStore = new LogStore(Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "logs"));
             _config = WorkbenchConfig.Load();
         }
 
@@ -552,8 +557,9 @@ namespace MslWorkbench
                 ItemTemplate = CreateModLibraryItemTemplate()
             };
             ScrollViewer.SetHorizontalScrollBarVisibility(_modLibraryList, ScrollBarVisibility.Disabled);
-            ScrollViewer.SetCanContentScroll(_modLibraryList, false);
-            VirtualizingPanel.SetIsVirtualizing(_modLibraryList, false);
+            ScrollViewer.SetCanContentScroll(_modLibraryList, true);
+            VirtualizingPanel.SetIsVirtualizing(_modLibraryList, true);
+            VirtualizingPanel.SetVirtualizationMode(_modLibraryList, VirtualizationMode.Recycling);
             AutomationProperties.SetAutomationId(_modLibraryList, "ModLibraryList");
             ApplyCleanListBoxItemStyle(_modLibraryList);
             dock.Children.Add(_modLibraryList);
@@ -875,7 +881,7 @@ namespace MslWorkbench
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 12,
                 Background = BgInput,
-                Foreground = FreezeBrush(218, 224, 238),
+                Foreground = LogDefaultFg,
                 BorderBrush = BorderSubtle,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(8, 6, 8, 6),
@@ -898,7 +904,7 @@ namespace MslWorkbench
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 12,
                 Background = BgInput,
-                Foreground = FreezeBrush(218, 224, 238),
+                Foreground = LogDefaultFg,
                 BorderBrush = BorderSubtle,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(8, 6, 8, 6),
@@ -1425,7 +1431,7 @@ namespace MslWorkbench
             titleRow.Children.Add(_sourcesCountText);
             left.Children.Add(titleRow);
 
-            var modSourcesDir = Path.Combine(Directory.GetCurrentDirectory(), "ModSources");
+            var modSourcesDir = Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "ModSources");
             left.Children.Add(new TextBlock
             {
                 Text = Loc.Get("src_dir_label") + modSourcesDir,
@@ -1457,10 +1463,10 @@ namespace MslWorkbench
             };
             var openSrcBtn = CreateSecondaryButton(Loc.Get("btn_open_src_dir"), "OpenModSourcesFolderButton");
             openSrcBtn.Margin = new Thickness(6, 0, 0, 0);
-            openSrcBtn.Click += delegate { OpenFolderSafe(Path.Combine(Directory.GetCurrentDirectory(), "ModSources")); };
+            openSrcBtn.Click += delegate { OpenFolderSafe(Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "ModSources")); };
             var openModsBtn = CreateSecondaryButton(Loc.Get("btn_open_mods_dir"), "OpenModsFolderFromSourcesButton");
             openModsBtn.Margin = new Thickness(6, 0, 0, 0);
-            openModsBtn.Click += delegate { OpenFolderSafe(Path.Combine(Directory.GetCurrentDirectory(), "Mods")); };
+            openModsBtn.Click += delegate { OpenFolderSafe(Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "Mods")); };
             btns.Children.Add(refreshBtn);
             btns.Children.Add(openSrcBtn);
             btns.Children.Add(openModsBtn);
@@ -1519,7 +1525,7 @@ namespace MslWorkbench
                 });
                 var openBtn = CreateSecondaryButton(Loc.Get("btn_open_src_dir"), "EmptyOpenModSourcesButton");
                 openBtn.HorizontalAlignment = HorizontalAlignment.Center;
-                openBtn.Click += delegate { OpenFolderSafe(Path.Combine(Directory.GetCurrentDirectory(), "ModSources")); };
+                openBtn.Click += delegate { OpenFolderSafe(Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "ModSources")); };
                 stack.Children.Add(openBtn);
                 empty.Child = stack;
                 _sourcesListPanel.Children.Add(empty);
@@ -1559,12 +1565,12 @@ namespace MslWorkbench
                 dock.Children.Add(info);
 
                 var act = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var packBtn = CreateSecondaryButton("编译打包 (.sml)", "PackSource_" + item.Name);
+                var packBtn = CreateSecondaryButton(Loc.Get("btn_pack_sml"), "PackSource_" + item.Name);
                 packBtn.Click += async delegate
                 {
                     if (_isBusy) return;
                     _isBusy = true;
-                    _sourcesStatusText.Text = "正在后台编译打包 " + item.Name + "...";
+                    _sourcesStatusText.Text = Loc.Fmt("src_packing", item.Name);
                     UpdateAllVisualState();
                     try
                     {
@@ -1572,13 +1578,13 @@ namespace MslWorkbench
                         _bridge.ReloadModFilesOnUiThread();
                         PopulateModsFromBridge(false);
                         _sourcesStatusText.Text = ok
-                            ? "已成功编译打包 " + item.Name + "，并刷新了工作台模组列表。"
-                            : "编译打包 " + item.Name + " 未成功，请返回工作台查看日志。";
+                            ? Loc.Fmt("src_pack_ok", item.Name)
+                            : Loc.Fmt("src_pack_fail", item.Name);
                     }
                     catch (Exception ex)
                     {
                         _bridge.LogError(ex, "编译打包模组源码失败: " + item.Name);
-                        _sourcesStatusText.Text = "编译打包失败：" + ex.Message;
+                        _sourcesStatusText.Text = ex.Message;
                     }
                     finally
                     {
@@ -1587,7 +1593,7 @@ namespace MslWorkbench
                         RefreshLogView(true);
                     }
                 };
-                var openDirBtn = CreateSecondaryButton("打开目录", "OpenSourceDir_" + item.Name);
+                var openDirBtn = CreateSecondaryButton(Loc.Get("btn_open_dir"), "OpenSourceDir_" + item.Name);
                 openDirBtn.Margin = new Thickness(6, 0, 0, 0);
                 openDirBtn.Click += delegate { OpenFolderSafe(item.Path); };
                 act.Children.Add(packBtn);
@@ -1711,7 +1717,7 @@ namespace MslWorkbench
             btnLauncher.Click += delegate { OpenFolderSafe(WorkbenchConfig.GetLauncherDirectory()); };
             var btnMods = CreateSecondaryButton(Loc.Get("btn_open_mods_dir"), "SettingsOpenModsDir");
             btnMods.Margin = new Thickness(0, 0, 8, 6);
-            btnMods.Click += delegate { OpenFolderSafe(Path.Combine(Directory.GetCurrentDirectory(), "Mods")); };
+            btnMods.Click += delegate { OpenFolderSafe(Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "Mods")); };
             var btnLogs = CreateSecondaryButton(Loc.Get("btn_open_logs"), "SettingsOpenLogsDir");
             btnLogs.Margin = new Thickness(0, 0, 8, 6);
             btnLogs.Click += OnOpenLogFolderClick;
@@ -1753,7 +1759,7 @@ namespace MslWorkbench
             {
                 Text = Loc.Fmt("set_engine_line",
                     _bridge.MslVersion, _bridge.UtmtVersion,
-                    _bridge.HasFastDecompileCache ? Loc.Get("enabled_yes") : Loc.Get("enabled_no")),
+                    Environment.Version.ToString()),
                 FontSize = 12,
                 Foreground = TextPrimary
             });
@@ -1765,6 +1771,39 @@ namespace MslWorkbench
                 Foreground = TextMuted,
                 Margin = new Thickness(0, 6, 0, 0)
             });
+
+            var cacheDivider = new Border
+            {
+                Height = 1,
+                Background = BorderSubtle,
+                Margin = new Thickness(0, 12, 0, 10)
+            };
+            infoStack.Children.Add(cacheDivider);
+
+            _forceColdCheckBox = new CheckBox
+            {
+                Content = Loc.Get("chk_force_cold"),
+                IsChecked = _config.ForceColdRebuild,
+                IsEnabled = !_isBusy,
+                Foreground = TextPrimary,
+                FontSize = 12.5,
+                FontWeight = FontWeights.Medium,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetAutomationId(_forceColdCheckBox, "ForceColdRebuildCheckBox");
+            _forceColdCheckBox.Checked += delegate { _config.ForceColdRebuild = true; PersistConfig(); };
+            _forceColdCheckBox.Unchecked += delegate { _config.ForceColdRebuild = false; PersistConfig(); };
+            infoStack.Children.Add(_forceColdCheckBox);
+
+            infoStack.Children.Add(new TextBlock
+            {
+                Text = Loc.Get("chk_force_cold_desc"),
+                FontSize = 11.5,
+                Foreground = TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(20, 5, 0, 0)
+            });
+
             _settingsStatusText = new TextBlock
             {
                 FontSize = 11.5,
@@ -1784,6 +1823,7 @@ namespace MslWorkbench
         {
             _owner.Title = Loc.Get("win_title");
             _lastRenderedSummaryText = "";
+            _summaryParagraph = null;
             BuildRootLayout();
             foreach (var vm in _allMods)
             {
@@ -1852,32 +1892,37 @@ namespace MslWorkbench
         {
             if (_isBusy || string.IsNullOrWhiteSpace(_baseDataPath) || !File.Exists(_baseDataPath)) return;
 
+            long runGen = Interlocked.Increment(ref _currentRunGeneration);
             _isBusy = true;
             _activeRunWatch = Stopwatch.StartNew();
             _resultBanner.Visibility = Visibility.Collapsed;
             ResetSteps(PipelineStage.LoadingBase, false);
-            _stageValueText.Text = "正在读取底包";
+            _stageValueText.Text = Loc.Get("stage_loading_base");
             _currentModValueText.Text = "—";
             _completedCountText.Text = "0 / " + _orderedSelectedMods.Count;
             _activityBar.IsIndeterminate = true;
-            _detailStatusText.Text = "正在后台读取 " + Path.GetFileName(_baseDataPath) + "...";
+            _detailStatusText.Text = Path.GetFileName(_baseDataPath) + "...";
             UpdateAllVisualState();
 
             try
             {
+                bool forceCold = _config.ForceColdRebuild;
                 bool hadWarnings = await _pipeline.LoadBaseAsync(_baseDataPath, msg =>
                 {
                     _owner.Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        _detailStatusText.Text = msg;
+                        if (_isBusy && Volatile.Read(ref _currentRunGeneration) == runGen)
+                        {
+                            _detailStatusText.Text = msg;
+                        }
                     }));
-                });
+                }, forceCold);
 
                 _baseLoaded = _bridge.IsDataLoaded();
                 _baseLoadHasChecksumWarning = hadWarnings;
                 _dataDirty = false;
-                _stageValueText.Text = "底包已就绪";
-                _detailStatusText.Text = "底包已读取到内存，可直接点击「应用模组并保存」。";
+                _stageValueText.Text = Loc.Get("stage_base_ready");
+                _detailStatusText.Text = Loc.Get("detail_base_ready");
                 SetStepState(0, 2);
             }
             catch (Exception ex)
@@ -1886,7 +1931,7 @@ namespace MslWorkbench
                 _bridge.LogError(ex, "读取底包失败: " + _baseDataPath);
                 ShowFailureBanner(new PipelineFailureInfo
                 {
-                    StageName = "读取底包",
+                    StageName = Loc.Get("stage_loading_base"),
                     ModName = null,
                     PatchWasCompleted = false,
                     ErrorSummary = ex.Message,
@@ -1894,7 +1939,7 @@ namespace MslWorkbench
                     LogFilePath = _logStore.GetLatestLogFilePath()
                 });
                 SetStepState(0, 3);
-                _stageValueText.Text = "底包读取失败";
+                _stageValueText.Text = Loc.Get("stage_base_failed");
                 _detailStatusText.Text = ex.Message;
             }
             finally
@@ -2054,8 +2099,8 @@ namespace MslWorkbench
             if (!_isBusy || _activeCts == null || _activeCts.IsCancellationRequested) return;
             _activeCts.Cancel();
             _cancelRunBtn.IsEnabled = false;
-            _cancelRunBtn.Content = "正在取消...";
-            _detailStatusText.Text = "已请求取消，将在当前步骤安全结束后停止（不会改动输出文件）...";
+            _cancelRunBtn.Content = Loc.Get("btn_cancelling");
+            _detailStatusText.Text = Loc.Get("detail_cancelling");
         }
 
         private async void OnApplyAndSaveClick(object sender, RoutedEventArgs e)
@@ -2070,27 +2115,50 @@ namespace MslWorkbench
             }
 
             // If base and output are both data.win and vanilla.win does not exist yet,
-            // safely back up original data.win -> vanilla.win before patching.
+            // verify the file is NOT already patched (positive sentinel scan) and atomically back it up in the background.
             string autoBackupPath;
             if (NeedsAutoVanillaBackup(out autoBackupPath))
             {
+                _isBusy = true;
+                _resultBanner.Visibility = Visibility.Collapsed;
+                _activityBar.IsIndeterminate = true;
+                _stageValueText.Text = Loc.Get("stage_backup_vanilla");
+                _detailStatusText.Text = Path.GetFileName(autoBackupPath);
+                UpdateAllVisualState();
                 try
                 {
-                    File.Copy(_baseDataPath, autoBackupPath, false);
-                    var srcLen = new FileInfo(_baseDataPath).Length;
-                    var dstLen = new FileInfo(autoBackupPath).Length;
-                    if (dstLen != srcLen)
+                    string srcBase = _baseDataPath;
+                    await System.Threading.Tasks.Task.Run(() =>
                     {
-                        try { File.Delete(autoBackupPath); } catch { }
-                        throw new IOException("Backup file size mismatch: " + autoBackupPath);
-                    }
+                        if (PostPatchValidator.ScanFileForMslSentinels(srcBase, out var sentinels))
+                        {
+                            throw new InvalidOperationException(Loc.Fmt("err_vanilla_already_patched", string.Join(", ", sentinels)));
+                        }
+                        string tmpBackup = autoBackupPath + $".{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+                        try
+                        {
+                            File.Copy(srcBase, tmpBackup, overwrite: true);
+                            long srcLen = new FileInfo(srcBase).Length;
+                            long dstLen = new FileInfo(tmpBackup).Length;
+                            if (dstLen != srcLen)
+                            {
+                                throw new IOException("Backup file size mismatch: " + autoBackupPath);
+                            }
+                            File.Move(tmpBackup, autoBackupPath, overwrite: false);
+                        }
+                        catch
+                        {
+                            SafeFileIO.SafeDelete(tmpBackup);
+                            throw;
+                        }
+                    });
+
                     _bridge.LogInfo("已自动备份原版底包: " + autoBackupPath);
                     bool alreadyLoadedSameVanilla = _baseLoaded && !_dataDirty && _bridge.IsDataLoaded() &&
                         string.Equals(_bridge.LoadedDataPath, _baseDataPath, StringComparison.OrdinalIgnoreCase);
                     _baseDataPath = autoBackupPath;
                     if (alreadyLoadedSameVanilla)
                     {
-                        // Reuse the already-loaded clean vanilla data in memory instead of reloading from disk.
                         _bridge.LoadedDataPath = autoBackupPath;
                     }
                     else
@@ -2099,21 +2167,30 @@ namespace MslWorkbench
                         _dataDirty = false;
                     }
                     PersistConfig();
-                    UpdateAllVisualState();
                 }
                 catch (Exception ex)
                 {
                     _bridge.LogError(ex, "自动备份原版底包失败: " + autoBackupPath);
                     ShowFailureBanner(new PipelineFailureInfo
                     {
-                        StageName = "备份原版底包",
+                        StageName = Loc.Get("stage_backup_vanilla"),
                         ModName = null,
                         PatchWasCompleted = false,
                         ErrorSummary = ex.Message,
                         ExceptionDetail = ex.ToString(),
                         LogFilePath = _logStore.GetLatestLogFilePath()
                     });
+                    _activityBar.IsIndeterminate = false;
+                    _isBusy = false;
+                    UpdateAllVisualState();
+                    RefreshLogView(true);
                     return;
+                }
+                finally
+                {
+                    _activityBar.IsIndeterminate = false;
+                    _isBusy = false;
+                    UpdateAllVisualState();
                 }
             }
 
@@ -2124,10 +2201,10 @@ namespace MslWorkbench
                 foreach (var m in missing) m.FileExists = false;
                 ShowFailureBanner(new PipelineFailureInfo
                 {
-                    StageName = "启动前检查",
+                    StageName = Loc.Get("stage_starting"),
                     ModName = missing[0].Name,
                     PatchWasCompleted = false,
-                    ErrorSummary = "所选模组文件不存在：" + missing[0].SmlPath,
+                    ErrorSummary = "Mod file missing: " + missing[0].SmlPath,
                     ExceptionDetail = "",
                     LogFilePath = _logStore.GetLatestLogFilePath()
                 });
@@ -2135,12 +2212,15 @@ namespace MslWorkbench
             }
 
             // Sync ordered mod list & Settings.json cleanly on the UI thread (zero WPF mutation from worker thread).
-            var orderedAll = new List<object>();
+            var orderedAll = new List<ModShardLauncher.ModFile>();
             var enabledSet = new HashSet<ModEntryViewModel>(_orderedSelectedMods);
-            foreach (var vm in _orderedSelectedMods) orderedAll.Add(vm.RawModFile);
+            foreach (var vm in _orderedSelectedMods)
+            {
+                if (vm.RawModFile is ModShardLauncher.ModFile mf) orderedAll.Add(mf);
+            }
             foreach (var vm in _allMods)
             {
-                if (!enabledSet.Contains(vm)) orderedAll.Add(vm.RawModFile);
+                if (!enabledSet.Contains(vm) && vm.RawModFile is ModShardLauncher.ModFile mf) orderedAll.Add(mf);
             }
             var enabledNames = _orderedSelectedMods.Select(m => m.Name).ToList();
             _bridge.SyncEnabledModsAndSaveSettingsOnUiThread(orderedAll, enabledNames);
@@ -2149,7 +2229,7 @@ namespace MslWorkbench
             // Snapshot immutable work list on the UI thread.
             var workItems = _orderedSelectedMods.Select(m => new ModWorkItem
             {
-                RawModFile = m.RawModFile,
+                RawModFile = m.RawModFile as ModShardLauncher.ModFile,
                 Name = m.Name,
                 BuildMslVersion = m.BuildMslVersion,
                 SmlPath = m.SmlPath
@@ -2162,122 +2242,149 @@ namespace MslWorkbench
                 m.ElapsedMs = 0;
             }
 
+            long runGen = Interlocked.Increment(ref _currentRunGeneration);
             _isBusy = true;
             _lastCompletedMods = 0;
             _activeCts = new CancellationTokenSource();
-            _cancelRunBtn.Content = "取消";
+            _cancelRunBtn.Content = Loc.Get("btn_cancel");
             _cancelRunBtn.IsEnabled = true;
             _cancelRunBtn.Visibility = Visibility.Visible;
             _resultBanner.Visibility = Visibility.Collapsed;
             _activeRunWatch = Stopwatch.StartNew();
             _activityBar.IsIndeterminate = true;
             _activityBar.Value = 0;
-            _stageValueText.Text = "正在启动";
+            _stageValueText.Text = Loc.Get("stage_starting");
             _currentModValueText.Text = "—";
             _completedCountText.Text = string.Format("0 / {0}", workItems.Count);
             _elapsedValueText.Text = "00:00";
-            _detailStatusText.Text = "准备后台执行补丁流程...";
+            _detailStatusText.Text = Loc.Get("detail_starting");
             ResetSteps(PipelineStage.LoadingBase, false);
             UpdateAllVisualState();
 
-            bool needReloadBase = _dataDirty || !_baseLoaded || !_bridge.IsDataLoaded() ||
-                !string.Equals(_bridge.LoadedDataPath, _baseDataPath, StringComparison.OrdinalIgnoreCase);
-
-            var request = new PipelineRequest
-            {
-                BaseDataPath = _baseDataPath,
-                OutputDataPath = _outputDataPath,
-                MslVersion = _bridge.MslVersion,
-                NeedReloadBase = needReloadBase,
-                OrderedMods = workItems,
-                ResolveCurrentLogPath = delegate { return _logStore.GetLatestLogFilePath(); },
-                CancellationToken = _activeCts.Token
-            };
-
-            // Mark data dirty as soon as patching begins so any subsequent run reloads a fresh base file.
-            _dataDirty = true;
-
-            PipelineRunResult result = await _pipeline.RunPatchAndSaveAsync(request, snap =>
-            {
-                _owner.Dispatcher.BeginInvoke(new Action(delegate
-                {
-                    ApplyProgressSnapshot(snap, runModsSnapshot);
-                }));
-            });
-
-            if (_activeRunWatch != null) _activeRunWatch.Stop();
-            if (_activeCts != null)
-            {
-                _activeCts.Dispose();
-                _activeCts = null;
-            }
-            _cancelRunBtn.Visibility = Visibility.Collapsed;
-            _activityBar.IsIndeterminate = false;
-            _baseLoaded = _bridge.IsDataLoaded();
-            _elapsedValueText.Text = FormatElapsed(TimeSpan.FromMilliseconds(result.TotalElapsedMs));
-
             try
             {
-                _bridge.LogModListOnUiThread();
-            }
-            catch
-            {
-                // Non-fatal logging helper.
-            }
+                bool forceCold = _config.ForceColdRebuild;
+                bool needReloadBase = forceCold || _dataDirty || !_baseLoaded || !_bridge.IsDataLoaded() ||
+                    !string.Equals(_bridge.LoadedDataPath, _baseDataPath, StringComparison.OrdinalIgnoreCase);
 
-            if (result.Succeeded)
-            {
-                _activityBar.Value = 100;
-                _lastCompletedMods = result.AppliedModCount;
-                _stageValueText.Text = "文件写出成功";
-                _currentModValueText.Text = "—";
-                _completedCountText.Text = string.Format("{0} / {1}", result.AppliedModCount, workItems.Count);
-                _detailStatusText.Text = string.Format("补丁耗时 {0:0.0}s，写出耗时 {1:0.0}s，总计 {2}",
-                    result.PatchElapsedMs / 1000.0,
-                    result.WriteElapsedMs / 1000.0,
-                    FormatElapsed(TimeSpan.FromMilliseconds(result.TotalElapsedMs)));
-                for (int i = 0; i < 5; i++) SetStepState(i, 2);
-                ShowSuccessBanner(result);
-            }
-            else if (result.Cancelled)
-            {
-                _activityBar.Value = 0;
-                _lastCompletedMods = result.AppliedModCount;
-                _stageValueText.Text = "已取消";
-                _currentModValueText.Text = "—";
-                _completedCountText.Text = string.Format("{0} / {1}", result.AppliedModCount, workItems.Count);
-                foreach (var vm in runModsSnapshot)
+                var request = new PipelineRequest
                 {
-                    if (vm.RunState == ModRunState.Pending || vm.RunState == ModRunState.Running)
+                    RunGeneration = runGen,
+                    BaseDataPath = _baseDataPath,
+                    OutputDataPath = _outputDataPath,
+                    MslVersion = _bridge.MslVersion,
+                    NeedReloadBase = needReloadBase,
+                    ForceColdRebuild = forceCold,
+                    EnableL2FastIO = true,
+                    EnableL3PrefixCache = !forceCold,
+                    OrderedMods = workItems,
+                    ResolveCurrentLogPath = delegate { return _logStore.GetLatestLogFilePath(); },
+                    CancellationToken = _activeCts.Token
+                };
+
+                // Mark data dirty as soon as patching begins so any subsequent run acquires a fresh base.
+                _dataDirty = true;
+
+                PipelineRunResult result = await _pipeline.RunPatchAndSaveAsync(request, snap =>
+                {
+                    _owner.Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        vm.RunState = ModRunState.Idle;
+                        ApplyProgressSnapshot(snap, runModsSnapshot);
+                    }));
+                });
+
+                // Bump generation immediately so any in-flight Dispatcher.BeginInvoke snapshots are ignored!
+                Interlocked.Increment(ref _currentRunGeneration);
+
+                if (_activeRunWatch != null) _activeRunWatch.Stop();
+                _baseLoaded = _bridge.IsDataLoaded();
+                _elapsedValueText.Text = FormatElapsed(TimeSpan.FromMilliseconds(result.TotalElapsedMs));
+
+                try
+                {
+                    _bridge.LogModListOnUiThread();
+                }
+                catch
+                {
+                }
+
+                if (result.Succeeded)
+                {
+                    _activityBar.Value = 100;
+                    _lastCompletedMods = result.AppliedModCount;
+                    _stageValueText.Text = Loc.Get("stage_saved");
+                    _currentModValueText.Text = "—";
+                    _completedCountText.Text = string.Format("{0} / {1}", result.AppliedModCount, workItems.Count);
+                    _detailStatusText.Text = Loc.Fmt("detail_done_summary",
+                        result.PatchElapsedMs / 1000.0,
+                        result.WriteElapsedMs / 1000.0,
+                        FormatElapsed(TimeSpan.FromMilliseconds(result.TotalElapsedMs)));
+                    for (int i = 0; i < 5; i++) SetStepState(i, 2);
+                    ShowSuccessBanner(result);
+                }
+                else if (result.Cancelled)
+                {
+                    _activityBar.Value = 0;
+                    _lastCompletedMods = result.AppliedModCount;
+                    _stageValueText.Text = Loc.Get("stage_cancelled");
+                    _currentModValueText.Text = "—";
+                    _completedCountText.Text = string.Format("{0} / {1}", result.AppliedModCount, workItems.Count);
+                    foreach (var vm in runModsSnapshot)
+                    {
+                        if (vm.RunState == ModRunState.Pending || vm.RunState == ModRunState.Running)
+                        {
+                            vm.RunState = ModRunState.Idle;
+                        }
+                    }
+                    ResetSteps(PipelineStage.Idle, false);
+                    ShowCancelledBanner(result, workItems.Count);
+                }
+                else
+                {
+                    _activityBar.Value = 0;
+                    if (result.Failure != null)
+                    {
+                        if (!string.IsNullOrEmpty(result.Failure.ModName))
+                        {
+                            var failedVm = runModsSnapshot.FirstOrDefault(m => m.Name == result.Failure.ModName);
+                            if (failedVm != null) failedVm.RunState = ModRunState.Failed;
+                        }
+                        ShowFailureBanner(result.Failure);
                     }
                 }
-                ResetSteps(PipelineStage.Idle, false);
-                ShowCancelledBanner(result, workItems.Count);
             }
-            else
+            catch (Exception ex)
             {
-                _activityBar.Value = 0;
-                if (result.Failure != null)
+                _bridge.LogError(ex, "Unexpected UI pipeline error");
+                ShowFailureBanner(new PipelineFailureInfo
                 {
-                    if (!string.IsNullOrEmpty(result.Failure.ModName))
-                    {
-                        var failedVm = runModsSnapshot.FirstOrDefault(m => m.Name == result.Failure.ModName);
-                        if (failedVm != null) failedVm.RunState = ModRunState.Failed;
-                    }
-                    ShowFailureBanner(result.Failure);
-                }
+                    StageName = Loc.Get("stage_failed_patch"),
+                    ModName = null,
+                    PatchWasCompleted = false,
+                    ErrorSummary = ex.Message,
+                    ExceptionDetail = ex.ToString(),
+                    LogFilePath = _logStore.GetLatestLogFilePath()
+                });
             }
-
-            _isBusy = false;
-            UpdateAllVisualState();
-            RefreshLogView(true);
+            finally
+            {
+                if (_activeRunWatch != null) _activeRunWatch.Stop();
+                if (_activeCts != null)
+                {
+                    _activeCts.Dispose();
+                    _activeCts = null;
+                }
+                _cancelRunBtn.Visibility = Visibility.Collapsed;
+                _activityBar.IsIndeterminate = false;
+                _isBusy = false;
+                UpdateAllVisualState();
+                RefreshLogView(true);
+            }
         }
 
         private void ApplyProgressSnapshot(PatchProgressSnapshot snap, List<ModEntryViewModel> runMods)
         {
-            if (snap == null) return;
+            if (snap == null || !_isBusy || snap.RunGeneration != Volatile.Read(ref _currentRunGeneration)) return;
             _stageValueText.Text = snap.StageTitle ?? "";
             _currentModValueText.Text = string.IsNullOrEmpty(snap.CurrentModName) ? "—" : snap.CurrentModName;
             _completedCountText.Text = string.Format("{0} / {1}", snap.CompletedMods, snap.TotalMods);
@@ -2407,7 +2514,8 @@ namespace MslWorkbench
                 result.PatchElapsedMs / 1000.0,
                 result.WriteElapsedMs / 1000.0,
                 result.OutputPath,
-                result.OutputFileSize / (1024.0 * 1024.0));
+                result.OutputFileSize / (1024.0 * 1024.0),
+                result.TotalElapsedMs / 1000.0);
 
             _resultActionsPanel.Children.Clear();
             var openBtn = CreateSecondaryButton(Loc.Get("banner_open_out"), "BannerOpenOutputDirButton");
@@ -2477,33 +2585,56 @@ namespace MslWorkbench
 
         private void RefreshLogView(bool forceRender)
         {
-            bool changed;
-            string status;
-            var snap = _logStore.TryRefresh(_showFullLog, out changed, out status);
-            if (!string.IsNullOrEmpty(status))
+            if (Interlocked.CompareExchange(ref _logRefreshRunning, 1, 0) != 0)
             {
-                _logFileStatusText.Text = status;
+                return;
             }
-            if (snap != null)
+            bool needRaw = _showFullLog;
+            System.Threading.Tasks.Task.Run(() =>
             {
-                _lastLogSnapshot = snap;
-                if (changed || forceRender)
+                try
                 {
-                    RenderLogText(false);
+                    var snap = _logStore.TryRefresh(needRaw, out bool changed, out string status);
+                    _owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                    {
+                        try
+                        {
+                            if (!string.IsNullOrEmpty(status) && _logFileStatusText != null)
+                            {
+                                _logFileStatusText.Text = status;
+                            }
+                            if (snap != null)
+                            {
+                                _lastLogSnapshot = snap;
+                                if (changed || forceRender)
+                                {
+                                    RenderLogText(forceRender);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _logRefreshRunning, 0);
+                        }
+                    }));
                 }
-            }
+                catch
+                {
+                    Interlocked.Exchange(ref _logRefreshRunning, 0);
+                }
+            });
         }
 
-        private void RenderLogText(bool forceScrollToEnd)
+        private void RenderLogText(bool forceRebuild)
         {
             if (_lastLogSnapshot == null) return;
             if (_showFullLog)
             {
                 _logSummaryBox.Visibility = Visibility.Collapsed;
                 _logOutputBox.Visibility = Visibility.Visible;
-                bool wasAtBottom = forceScrollToEnd || string.IsNullOrEmpty(_logOutputBox.Text) || IsScrolledNearBottom(_logOutputBox);
+                bool wasAtBottom = forceRebuild || string.IsNullOrEmpty(_logOutputBox.Text) || IsScrolledNearBottom(_logOutputBox);
                 string target = _lastLogSnapshot.RawText ?? "";
-                if (!string.Equals(_logOutputBox.Text, target, StringComparison.Ordinal))
+                if (_logOutputBox.Text.Length != target.Length || !string.Equals(_logOutputBox.Text, target, StringComparison.Ordinal))
                 {
                     _logOutputBox.Text = target;
                     if (wasAtBottom) ScrollToBottomDeferred(_logOutputBox);
@@ -2513,12 +2644,19 @@ namespace MslWorkbench
             {
                 _logOutputBox.Visibility = Visibility.Collapsed;
                 _logSummaryBox.Visibility = Visibility.Visible;
-                bool wasAtBottom = forceScrollToEnd || string.IsNullOrEmpty(_lastRenderedSummaryText) || IsScrolledNearBottom(_logSummaryBox);
+                bool wasAtBottom = forceRebuild || string.IsNullOrEmpty(_lastRenderedSummaryText) || IsScrolledNearBottom(_logSummaryBox);
                 string summary = _lastLogSnapshot.SummaryText ?? "";
-                if (!string.Equals(_lastRenderedSummaryText, summary, StringComparison.Ordinal))
+                bool needFullRebuild = forceRebuild || _summaryParagraph == null || _lastLogSnapshot.SummaryWasReset || string.IsNullOrEmpty(_lastRenderedSummaryText);
+                if (needFullRebuild)
                 {
                     _lastRenderedSummaryText = summary;
-                    PopulateColoredSummary(_logSummaryBox.Document, summary);
+                    _summaryParagraph = PopulateColoredSummary(_logSummaryBox.Document, summary);
+                    if (wasAtBottom) ScrollToBottomDeferred(_logSummaryBox);
+                }
+                else if (_lastLogSnapshot.NewSummaryLines != null && _lastLogSnapshot.NewSummaryLines.Count > 0)
+                {
+                    _lastRenderedSummaryText = summary;
+                    AppendColoredSummaryLines(_summaryParagraph, _lastLogSnapshot.NewSummaryLines);
                     if (wasAtBottom) ScrollToBottomDeferred(_logSummaryBox);
                 }
             }
@@ -2534,37 +2672,50 @@ namespace MslWorkbench
             }));
         }
 
-        private static void PopulateColoredSummary(FlowDocument doc, string summary)
+        private static Paragraph PopulateColoredSummary(FlowDocument doc, string summary)
         {
             doc.Blocks.Clear();
             var para = new Paragraph { Margin = new Thickness(0) };
             using (var reader = new StringReader(summary))
             {
                 string line;
-                bool first = true;
                 while ((line = reader.ReadLine()) != null)
                 {
-                    if (!first) para.Inlines.Add(new LineBreak());
-                    first = false;
-
-                    string timePart = null;
-                    string bodyPart = line;
-                    if (line.Length >= 10 && line[2] == ':' && line[5] == ':' && line[8] == ' ' && line[9] == ' ')
-                    {
-                        timePart = line.Substring(0, 10);
-                        bodyPart = line.Substring(10);
-                    }
-
-                    if (timePart != null)
-                    {
-                        para.Inlines.Add(new Run(timePart) { Foreground = TextMuted });
-                    }
-
-                    Brush lineBrush = PickSummaryLineBrush(bodyPart, timePart == null);
-                    para.Inlines.Add(new Run(bodyPart) { Foreground = lineBrush });
+                    AppendSingleSummaryLine(para, line);
                 }
             }
             doc.Blocks.Add(para);
+            return para;
+        }
+
+        private static void AppendColoredSummaryLines(Paragraph para, List<string> lines)
+        {
+            if (para == null || lines == null) return;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                AppendSingleSummaryLine(para, lines[i]);
+            }
+        }
+
+        private static void AppendSingleSummaryLine(Paragraph para, string line)
+        {
+            if (para.Inlines.Count > 0) para.Inlines.Add(new LineBreak());
+
+            string timePart = null;
+            string bodyPart = line;
+            if (line.Length >= 10 && line[2] == ':' && line[5] == ':' && line[8] == ' ' && line[9] == ' ')
+            {
+                timePart = line.Substring(0, 10);
+                bodyPart = line.Substring(10);
+            }
+
+            if (timePart != null)
+            {
+                para.Inlines.Add(new Run(timePart) { Foreground = TextMuted });
+            }
+
+            Brush lineBrush = PickSummaryLineBrush(bodyPart, timePart == null);
+            para.Inlines.Add(new Run(bodyPart) { Foreground = lineBrush });
         }
 
         private static Brush PickSummaryLineBrush(string body, bool isContinuation)
@@ -2585,6 +2736,8 @@ namespace MslWorkbench
                 body.StartsWith("Successfully patch vanilla", StringComparison.Ordinal) ||
                 body.StartsWith("Successfully load:", StringComparison.Ordinal) ||
                 body.StartsWith("预热反编译引擎完成", StringComparison.Ordinal) ||
+                body.StartsWith("[Validator]", StringComparison.Ordinal) ||
+                body.StartsWith("[L3]", StringComparison.Ordinal) ||
                 body.StartsWith("Patching lasts", StringComparison.Ordinal))
             {
                 return StatusGreenFg;
@@ -2595,7 +2748,7 @@ namespace MslWorkbench
             {
                 return StatusBlueFg;
             }
-            return FreezeBrush(218, 224, 238);
+            return LogDefaultFg;
         }
 
         private static bool IsScrolledNearBottom(TextBoxBase box)
@@ -2777,6 +2930,7 @@ namespace MslWorkbench
             _refreshModsBtn.IsEnabled = !_isBusy;
             _tabSourceBtn.IsEnabled = !_isBusy;
             _tabSettingsBtn.IsEnabled = !_isBusy;
+            if (_forceColdCheckBox != null) _forceColdCheckBox.IsEnabled = !_isBusy;
             UpdateQueueButtonsState();
 
             string err = ValidateReadyToRun();
@@ -2815,8 +2969,8 @@ namespace MslWorkbench
             {
                 var choice = MessageBox.Show(
                     _owner,
-                    "当前正在执行补丁或文件写出操作。现在关闭可能导致操作中断，确定要关闭窗口吗？",
-                    "任务仍在运行",
+                    Loc.Get("close_busy_body"),
+                    Loc.Get("close_busy_title"),
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Warning);
                 if (choice != MessageBoxResult.Yes)
@@ -2824,6 +2978,7 @@ namespace MslWorkbench
                     e.Cancel = true;
                     return;
                 }
+                try { _activeCts?.Cancel(); } catch { }
             }
             if (_uiTimer != null) _uiTimer.Stop();
             PersistConfig();

@@ -2,9 +2,9 @@
 
 [English](README.md) | 中文
 
-**MSL-Super** 是面向《紫色晶石（Stoneshard）》的 **ModShardLauncher** 极速增强工作台版（基于官方 [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) `v0.13.2.0` / UTMT `v0.6.1.0`）。
+**MSL-Super (v2.0.0)** 是面向《紫色晶石（Stoneshard）》的新一代 **.NET 10** 自包含单文件 **ModShardLauncher** 极速增强工作台（基于官方 [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) `v0.13.2.0` / UTMT `v0.6.1.0`）。
 
-它从底层与界面两方面大幅改造了原版启动器：**通过反编译上下文复用、末次 GML 缓存与开启 `UndertaleModLib` JIT 优化，大幅提升模组打补丁与加载速度**；同时将原本多页切换、打补丁即卡死的旧界面重构为单窗口后台工作台，打包全程流畅响应，首次运行自动备份原版 `vanilla.win`，每一步都清晰可控。
+v2.0.0 从底层引擎、兼容性管线、贴图打包到界面稳定性全面重构：**暖索引全量实打提速 4–6 倍以上，L3 缓存复用可实现 1 秒内秒级出包（实测最高 ~300x+）**；彻底修复含 GML 2.3 struct/lambda 的模组（如 *HorseRiding*）导致的 `data.win` 损坏问题，原生兼容 `.NET 6` 与 `.NET 10`（MSL-E）模组，并内置两阶段毫秒级完整性自检闸门。
 
 - **GitHub Releases 下载**：https://github.com/Sars666/ModShardLauncherSuper/releases
 - **Nexus Mods 页面**：https://www.nexusmods.com/stoneshard/mods/468
@@ -13,63 +13,58 @@
 
 ## 相比原版 MSL 解决了什么？
 
-| 原版 MSL 痛点 | MSL-Super 改进 |
+| 原版 MSL 痛点 | MSL-Super v2.0.0 改进 |
 | --- | --- |
-| 多模组打包速度极慢，每次反编译重复扫描全库 | **大幅提速**：复用 `GlobalDecompileContext` + `DecompileLastGml` 缓存 + `UndertaleModLib` JIT 优化，显著缩短补丁耗时 |
-| 点保存后窗口卡死（未响应），日志停止刷新 | 读取底包、打补丁、写盘全在后台执行，随时可滚动日志、看简介、拖窗口或取消 |
-| 容易误把已打补丁的 `data.win` 当底包导致解析报错 | 自动探测 `data.win`，首次运行自动备份为 `vanilla.win`，并禁止覆盖原版备份 |
-| 等半天补丁跑完才弹保存框 | 顶部一眼看清底包、应用顺序与输出位置，点一次 **「应用模组并保存」** 一气呵成 |
-| 出错时分不清是补丁失败还是写出失败 | 五步里程碑明确区分 **「补丁完成」** 与 **「写出成功」**，失败直接标出步骤、模组与日志路径 |
-| 启动自带控制台黑框，排错翻日志不便 | 无黑框图形启动，底部内嵌彩色实时摘要日志，支持一键切换完整日志与复制 |
+| 多模组打包极慢，反复重扫全库 | **L1/L2/L3 多层引擎**：O(1) 哈希索引、增量反编译上下文、字节码直扫、表格直读写、WIC 并行贴图与 `.vidx`/`.mtex`/L3 缓存（全量实打提速 **4–6x+**，缓存复用 **< 1s / 最高 ~390x**） |
+| 需另装 .NET 运行时、体积臃肿 (~218 MB) | **自包含 .NET 10 单文件 (~77.6 MB)**：免装 .NET 开箱即用，原生同时兼容 `.NET 6` 与 `.NET 10` 模组 |
+| 含 struct / lambda 的模组（如 *HorseRiding*）损坏 `data.win` | 修复 `Msl.AddCode`/`AddFunction`/`AddNewEvent` 顺序缺陷，补全 `GlobalInitScripts` 注册，写前强制严格父子邻接重排 |
+| 点保存后窗口卡死（未响应） | 读取底包、补丁、校验、写盘全在后台执行，随时可滚动日志、看简介、拖窗口或取消 |
+| 容易误把已打补丁的 `data.win` 当底包备份 | 自动备份 `vanilla.win` 前执行 MSL 补丁哨兵扫描；写入前后两阶段自检闸门拦截损坏文件 |
+| 启动自带控制台黑框，排错不便 | 无黑框图形启动，内嵌彩色实时摘要日志，支持一键切换完整日志与复制 |
 
 ---
 
 ## 主要特性
 
-- **模组打补丁大幅提速**  
-  修复原版每读一次 GML 就重建反编译上下文的瓶颈，启用 `GlobalDecompileContext` 复用、带字节码校验的 `DecompileLastGml` 缓存，以及开启 JIT 优化的 `UndertaleModLib.dll`；同时将首次反编译预热独立拆分到准备阶段，在保证输出与原版完全一致的前提下，多模组加载与补丁速度提升非常明显。
-- **后台非阻塞与中途安全取消**  
-  底包读取、反编译预热、模组应用与文件写出全部在后台顺序执行，主窗口始终响应。实时显示当前阶段、正在处理的模组、已完成数量（`k / N`）、已用时间与 UTMT 真实分块进度（绝不显示猜测百分比）；运行中随时可点 **「取消」**，在当前步骤安全结束后停止且不改动输出文件。
-- **单窗口统一工作台**  
-  同一窗口集成底包与输出状态栏、可搜索模组列表（每张卡片支持 **「展开 / 收起」** 查看完整介绍）、带序号的 **「应用顺序」** 队列（支持上移/下移/移出）、进度面板与可拖拽高度的日志区，保留系统原生最小化/最大化/关闭按钮。
-- **自动备份 `vanilla.win` 与安全写出**  
-  全新玩家首次运行时，程序会自动把未打补丁的 `data.win` 复制备份为 `vanilla.win`（校验字节数一致）并自动切换底包；写出时先写入临时文件再原子替换目标文件，无论取消还是写盘失败都不会损坏现有游戏文件。
-- **彩色实时日志与完整留盘**  
-  默认展示简洁摘要（红=错误、黄=警告/取消、绿=完成、蓝=开始）并自动滚动到最新行；可随时切换 **「完整日志」**、复制当前内容或打开 `logs/` 文件夹，完整原始日志原样保留在磁盘。
-- **三语即时切换（中文 / English / Русский）**  
-  点击右上角齿轮图标（**⚙**）进入设置即可实时切换语言，无需重启，配置自动写入 `Settings.json`。
+- **.NET 10 自包含单文件（~77.6 MB，免装 .NET）**  
+  内置完整 .NET 10 Desktop 运行时，任何 Windows x64 电脑双击即用；统一原生兼容 `.NET 6` 与 `.NET 10` / MSL-E 模组，消除双重程序集加载导致的静态状态分裂。
+- **L1 / L2 / L3 多层极速补丁引擎**  
+  用 O(1) 哈希索引接管 `ByName`/`MakeString`/`Variables` 线性扫描，取消模组间全量反编译重置，支持字节码直扫 `KnownSubFunctions` 与表格直读写、WIC 并行贴图解码与 `.mtex` 图集缓存、预分配内存流高速写盘（写盘提速 ~5x）以及持久化 `.vidx`/L3 缓存。
+- **全面 Mod 与 MSL-E 兼容性修复**  
+  根治 GML 2.3 struct/lambda 导致的 `CODE` 块指针损坏；原生识别标准 4 段与 MSL-E 6 段 `.sml`（支持音频/字体/着色器加载），自动过滤设计源图等非游戏废图，并使用只读共享文件句柄彻底消除 `.sml` 占锁报错。
+- **两阶段毫秒级 Post-Patch Validator 与安全 `vanilla.win` 备份**  
+  首次备份 `vanilla.win` 前先扫描正向补丁哨兵，防止将已补丁文件误备为原版；写入前（Stage A）校验并自动修复 `CODE` 严格父子邻接、跳转/符号引用、贴图边界与表格列数，写入后（Stage B）对临时文件执行二进制 `FORM`/Chunk/`CODE` 快检，全绿后才原子替换 `data.win`。
+- **单窗口统一工作台与三语即时切换（中文 / English / Русский）**  
+  集成底包/输出状态栏、可搜索模组库、编号应用队列、五步进度里程碑、可调高度彩色日志与中途安全取消；右上角 **⚙** 即时切换语言，并在 **设置 → 引擎与诊断** 中提供 **「强制冷重建（跳过缓存）」** 排错开关。
 
 ---
 
 ## 快速开始
 
-1. 前往 [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) 下载最新版 **`MSL-Super-v1.1.0-win-x64.zip`**，解压到 Stoneshard 游戏目录下（例如 `Stoneshard\MSL-Super\`）。
+1. 前往 [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) 下载最新版 **`MSL-Super-v2.0.0-win-x64.zip`**，解压到 Stoneshard 游戏目录下（例如 `Stoneshard\MSL-Super\`）。
 2. 将 `.sml` 模组文件放入 `MSL-Super\Mods\`。
-3. 双击运行 **`ModShardLauncherSuper.exe`**：
-   - 首次运行时，顶部会自动探测游戏目录的 `data.win` 作为底包和输出目标，点保存前会自动备份为 **`vanilla.win`**。
+3. 双击运行 **`ModShardLauncherSuper.exe`**（无需额外安装 .NET）：
+   - 首次运行时，顶部会自动探测游戏目录的 `data.win` 作为底包和输出目标，并安全备份为 **`vanilla.win`**。
    - 在左侧勾选模组、在右上确认应用顺序，点击 **「应用模组并保存」** 即可。
 
 ---
 
 ## 从源码构建
 
-无需安装 .NET SDK，仅需 Windows 自带的 `.NET Framework 4.x csc.exe`、PowerShell 与 Python 3：
+需要 Windows x64 环境下的 **.NET 10 SDK** 与 PowerShell：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\patch-source\build-standalone.ps1 `
-    -BaseDir "<原版或加速版 MSL 目录>" `
-    -OutDir "<输出目录>"
+powershell -ExecutionPolicy Bypass -File .\patch-source\build-super.ps1
 ```
 
-`patch-source/` 源码说明：
-- `Loc.cs` — 中/英/俄三语本地化词表
-- `MslBridge.cs` — MSL / UTMT / Serilog 反射桥接层
-- `WorkbenchModels.cs` — 视图模型与 `WorkbenchSettings.json` 持久化
-- `PatchPipeline.cs` — 线程安全的后台读取、预热、补丁、取消与安全写出管线
-- `LogStore.cs` — 基于 `FileStream.Length` 的磁盘日志实时读取与摘要过滤
-- `WorkbenchWindow.cs` — 统一工作台、「模组源码」与「设置」原生 WPF 界面
-- `patch-workbench.ps1` — Mono.Cecil IL 注入脚本（内嵌 `MslWorkbench.dll` 并修复 `ModFile.GetFile`/`GetCode` 后台线程异常路径）
-- `bundle.py` — .NET 单文件解包与回写工具（`--windows-gui`）
+`patch-source/` 核心模块：
+- `MslSuperHost/` — `.NET 10` 自包含 WPF 入口宿主与单文件发布工程
+- `MslSuperBuilder/` — `Mono.Cecil` 跳板与钩子注入器
+- `MslCompatEngine.cs` / `MslECompat.cs` — `AddCode`/`AddFunction` 修复、`GlobalInitScripts` 注册与 4/6 段 `.sml` 解析
+- `MslFastTextureLoader.cs` — WIC 并行贴图解码、MaxRects 打包与 `.mtex` 缓存
+- `MslFastIndex.cs` / `MslFastDecompile.cs` / `MslFastTableEngine.cs` / `MslFastIO.cs` — L1/L2/L3 极速核心引擎
+- `PostPatchValidator.cs` — Stage A 内存校验/自愈与 Stage B 二进制完整性闸门
+- `PatchPipeline.cs` / `WorkbenchWindow.cs` / `WorkbenchModels.cs` / `LogStore.cs` / `Loc.cs` — 非阻塞后台工作台、日志与三语本地化
 
 ---
 

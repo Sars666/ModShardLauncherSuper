@@ -1,0 +1,95 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <Optimize>true</Optimize>
+    <AssemblyName>ModShardLauncherSuper</AssemblyName>
+    <RootNamespace>MslSuperHost</RootNamespace>
+    <Version>2.0.0</Version>
+    <FileVersion>2.0.0.0</FileVersion>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <!-- Reference patched ModShardLauncher & UndertaleModLib produced by MslSuperBuilder -->
+  <ItemGroup>
+    <Reference Include="MslWorkbench">
+      <HintPath>..\.build-tmp\stage\MslWorkbench.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="ModShardLauncher">
+      <HintPath>..\.build-tmp\stage\ModShardLauncher.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="UndertaleModLib">
+      <HintPath>..\.build-tmp\stage\UndertaleModLib.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="UndertaleModTool">
+      <HintPath>..\.base-libs\UndertaleModTool.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Serilog">
+      <HintPath>..\.base-libs\Serilog.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Serilog.Sinks.Console">
+      <HintPath>..\.base-libs\Serilog.Sinks.Console.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Serilog.Sinks.File">
+      <HintPath>..\.base-libs\Serilog.Sinks.File.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>..\.base-libs\Newtonsoft.Json.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="ICSharpCode.SharpZipLib">
+      <HintPath>..\.base-libs\ICSharpCode.SharpZipLib.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="System.Drawing.Common">
+      <HintPath>..\.base-libs\System.Drawing.Common.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.Win32.SystemEvents">
+      <HintPath>..\.base-libs\Microsoft.Win32.SystemEvents.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>..\.base-libs\Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>..\.base-libs\Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="XamlAnimatedGif">
+      <HintPath>..\.base-libs\XamlAnimatedGif.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="ModShardPackerReference">
+      <HintPath>..\.base-libs\ModShardPackerReference.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="NuGet.Frameworks">
+      <HintPath>..\.base-libs\NuGet.Frameworks.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="PropertyChanged">
+      <HintPath>..\.base-libs\PropertyChanged.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>
