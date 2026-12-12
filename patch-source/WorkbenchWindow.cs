@@ -83,6 +83,9 @@ namespace MslWorkbench
         private int _logRefreshRunning;
         private CheckBox _forceColdCheckBox;
         private Paragraph _summaryParagraph;
+        private GameEnvironmentInfo _gameEnv;
+        private bool _hasUnsavedModChanges;
+        private bool _launchAfterSave;
 
         // UI elements
         private Grid _workbenchView;
@@ -126,8 +129,11 @@ namespace MslWorkbench
         private Button _removeQueueBtn;
 
         private Button _applySaveBtn;
+        private Button _launchGameBtn;
         private Button _cancelRunBtn;
         private TextBlock _readinessHintText;
+        private Border _gameBranchBadge;
+        private TextBlock _gameBranchBadgeText;
 
         private Border[] _stepBorders;
         private TextBlock[] _stepTexts;
@@ -276,6 +282,20 @@ namespace MslWorkbench
             var badge = CreatePill(badgeText, StatusNeutralBg, TextSecondary);
             badge.VerticalAlignment = VerticalAlignment.Center;
             brandStack.Children.Add(badge);
+
+            _gameBranchBadgeText = new TextBlock { FontSize = 11, FontWeight = FontWeights.Medium, Foreground = TextSecondary };
+            _gameBranchBadge = new Border
+            {
+                Background = StatusNeutralBg,
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(8, 3, 8, 3),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+                Child = _gameBranchBadgeText
+            };
+            AutomationProperties.SetAutomationId(_gameBranchBadge, "GameBranchBadge");
+            brandStack.Children.Add(_gameBranchBadge);
 
             DockPanel.SetDock(brandStack, Dock.Left);
             dock.Children.Add(brandStack);
@@ -642,15 +662,28 @@ namespace MslWorkbench
             var execCard = CreateCard(new Thickness(12, 10, 12, 10));
             var execStack = new StackPanel();
 
-            // Primary CTA Button + mid-run Cancel button
+            // Primary CTA Button + Launch Game button + mid-run Cancel button
             var ctaGrid = new Grid();
             ctaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ctaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             ctaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             _applySaveBtn = CreatePrimaryButton(Loc.Get("cta_apply_save"), "PrimaryApplySaveButton");
             _applySaveBtn.Click += OnApplyAndSaveClick;
             Grid.SetColumn(_applySaveBtn, 0);
             ctaGrid.Children.Add(_applySaveBtn);
+
+            _launchGameBtn = CreateSecondaryButton(Loc.Get("btn_launch_game"), "LaunchGameButton");
+            _launchGameBtn.Height = 36;
+            _launchGameBtn.MinWidth = 92;
+            _launchGameBtn.Margin = new Thickness(8, 0, 0, 0);
+            _launchGameBtn.Foreground = StatusGreenFg;
+            _launchGameBtn.Background = StatusGreenBg;
+            _launchGameBtn.BorderBrush = StatusGreenFg;
+            _launchGameBtn.FontWeight = FontWeights.SemiBold;
+            _launchGameBtn.Click += OnLaunchGameClick;
+            Grid.SetColumn(_launchGameBtn, 1);
+            ctaGrid.Children.Add(_launchGameBtn);
 
             _cancelRunBtn = CreateSecondaryButton(Loc.Get("btn_cancel"), "CancelRunButton");
             _cancelRunBtn.Height = 36;
@@ -661,7 +694,7 @@ namespace MslWorkbench
             _cancelRunBtn.BorderBrush = StatusRedFg;
             _cancelRunBtn.Visibility = Visibility.Collapsed;
             _cancelRunBtn.Click += OnCancelRunClick;
-            Grid.SetColumn(_cancelRunBtn, 1);
+            Grid.SetColumn(_cancelRunBtn, 2);
             ctaGrid.Children.Add(_cancelRunBtn);
 
             execStack.Children.Add(ctaGrid);
@@ -1000,6 +1033,16 @@ namespace MslWorkbench
             orderTxt.SetValue(TextBlock.ForegroundProperty, AccentGold);
             orderTxt.SetValue(FrameworkElement.MarginProperty, new Thickness(8, 1, 0, 0));
             nameRow.AppendChild(orderTxt);
+
+            var verWarnTxt = new FrameworkElementFactory(typeof(TextBlock));
+            verWarnTxt.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("VersionMismatchText"));
+            verWarnTxt.SetBinding(UIElement.VisibilityProperty, new System.Windows.Data.Binding("VersionMismatchVisibility"));
+            verWarnTxt.SetValue(TextBlock.FontSizeProperty, 11.0);
+            verWarnTxt.SetValue(TextBlock.FontWeightProperty, FontWeights.Medium);
+            verWarnTxt.SetValue(TextBlock.ForegroundProperty, StatusAmberFg);
+            verWarnTxt.SetValue(FrameworkElement.MarginProperty, new Thickness(8, 1, 0, 0));
+            nameRow.AppendChild(verWarnTxt);
+
             infoStack.AppendChild(nameRow);
 
             var subTxt = new FrameworkElementFactory(typeof(TextBlock));
@@ -1225,6 +1268,7 @@ namespace MslWorkbench
             {
                 _outputDataPath = Path.Combine(launcherDir, "output", "data.win");
             }
+            RefreshGameEnvironment();
         }
 
         private bool NeedsAutoVanillaBackup(out string backupTargetPath)
@@ -1320,6 +1364,7 @@ namespace MslWorkbench
 
                 RenumberQueue();
                 RebuildFilteredMods();
+                RefreshGameEnvironment();
             }
             finally
             {
@@ -1349,6 +1394,7 @@ namespace MslWorkbench
 
             RenumberQueue();
             _lastCompletedMods = 0;
+            _hasUnsavedModChanges = true;
             PersistConfig();
             UpdateAllVisualState();
         }
@@ -1829,6 +1875,7 @@ namespace MslWorkbench
             {
                 vm.RefreshLocalizedProperties();
             }
+            RefreshGameEnvironment();
             UpdateAllVisualState();
             RefreshLogView(true);
             SwitchView(activeTabIndex);
@@ -1970,7 +2017,9 @@ namespace MslWorkbench
             if (dlg.ShowDialog(_owner) == true)
             {
                 _outputDataPath = dlg.FileName;
+                _hasUnsavedModChanges = true;
                 PersistConfig();
+                RefreshGameEnvironment();
                 UpdateAllVisualState();
             }
         }
@@ -2009,6 +2058,7 @@ namespace MslWorkbench
                     }
                 }
                 RenumberQueue();
+                _hasUnsavedModChanges = true;
                 PersistConfig();
             }
             finally
@@ -2032,6 +2082,7 @@ namespace MslWorkbench
                 }
                 _orderedSelectedMods.Clear();
                 RenumberQueue();
+                _hasUnsavedModChanges = true;
                 PersistConfig();
             }
             finally
@@ -2068,6 +2119,7 @@ namespace MslWorkbench
             _orderedSelectedMods.Insert(idx - 1, item);
             _queueList.SelectedIndex = idx - 1;
             RenumberQueue();
+            _hasUnsavedModChanges = true;
             PersistConfig();
             UpdateQueueButtonsState();
         }
@@ -2082,6 +2134,7 @@ namespace MslWorkbench
             _orderedSelectedMods.Insert(idx + 1, item);
             _queueList.SelectedIndex = idx + 1;
             RenumberQueue();
+            _hasUnsavedModChanges = true;
             PersistConfig();
             UpdateQueueButtonsState();
         }
@@ -2320,10 +2373,17 @@ namespace MslWorkbench
                         result.WriteElapsedMs / 1000.0,
                         FormatElapsed(TimeSpan.FromMilliseconds(result.TotalElapsedMs)));
                     for (int i = 0; i < 5; i++) SetStepState(i, 2);
+                    _hasUnsavedModChanges = false;
                     ShowSuccessBanner(result);
+                    if (_launchAfterSave)
+                    {
+                        _launchAfterSave = false;
+                        LaunchStoneshardGame();
+                    }
                 }
                 else if (result.Cancelled)
                 {
+                    _launchAfterSave = false;
                     _activityBar.Value = 0;
                     _lastCompletedMods = result.AppliedModCount;
                     _stageValueText.Text = Loc.Get("stage_cancelled");
@@ -2341,6 +2401,7 @@ namespace MslWorkbench
                 }
                 else
                 {
+                    _launchAfterSave = false;
                     _activityBar.Value = 0;
                     if (result.Failure != null)
                     {
@@ -2355,6 +2416,7 @@ namespace MslWorkbench
             }
             catch (Exception ex)
             {
+                _launchAfterSave = false;
                 _bridge.LogError(ex, "Unexpected UI pipeline error");
                 ShowFailureBanner(new PipelineFailureInfo
                 {
@@ -2936,6 +2998,12 @@ namespace MslWorkbench
             string err = ValidateReadyToRun();
             _applySaveBtn.IsEnabled = !_isBusy && string.IsNullOrEmpty(err);
             _applySaveBtn.Content = _isBusy ? Loc.Get("cta_running") : Loc.Get("cta_apply_save");
+            if (_launchGameBtn != null)
+            {
+                bool hasGameExe = _gameEnv != null && !string.IsNullOrEmpty(_gameEnv.GameExePath);
+                _launchGameBtn.Visibility = _isBusy ? Visibility.Collapsed : Visibility.Visible;
+                _launchGameBtn.IsEnabled = !_isBusy && (hasGameExe || (_gameEnv != null && _gameEnv.IsSteamInstall));
+            }
             if (!_isBusy && !string.IsNullOrEmpty(err))
             {
                 _readinessHintText.Text = err;
@@ -2944,6 +3012,120 @@ namespace MslWorkbench
             else
             {
                 _readinessHintText.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private void RefreshGameEnvironment()
+        {
+            _gameEnv = GameEnvironmentInfo.Detect(_baseDataPath, _outputDataPath);
+            string gameVer = _gameEnv != null ? _gameEnv.GameVersion : "";
+            foreach (var vm in _allMods)
+            {
+                vm.UpdateGameVersionCompatibility(gameVer);
+            }
+
+            if (_gameBranchBadge == null || _gameBranchBadgeText == null) return;
+            if (_gameEnv == null || (string.IsNullOrEmpty(_gameEnv.GameVersion) && string.IsNullOrEmpty(_gameEnv.BetaBranch)))
+            {
+                _gameBranchBadge.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            bool hasBeta = !string.IsNullOrEmpty(_gameEnv.BetaBranch);
+            string text;
+            if (!string.IsNullOrEmpty(_gameEnv.GameVersion))
+            {
+                text = hasBeta
+                    ? Loc.Fmt("game_ver_branch", _gameEnv.GameVersion, _gameEnv.BetaBranch)
+                    : Loc.Fmt("game_ver_stable", _gameEnv.GameVersion);
+            }
+            else
+            {
+                text = Loc.Fmt("game_branch_only", _gameEnv.BetaBranch);
+            }
+
+            SetBadge(
+                _gameBranchBadge,
+                _gameBranchBadgeText,
+                text,
+                hasBeta ? StatusAmberBg : StatusGreenBg,
+                hasBeta ? StatusAmberFg : StatusGreenFg);
+            _gameBranchBadge.Visibility = Visibility.Visible;
+        }
+
+        private void OnLaunchGameClick(object sender, RoutedEventArgs e)
+        {
+            if (_isBusy) return;
+            RefreshGameEnvironment();
+            if (IsGameProcessRunning())
+            {
+                MessageBox.Show(_owner, Loc.Get("launch_already_running"), Loc.Get("launch_title"), MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            if (_hasUnsavedModChanges && _orderedSelectedMods.Count > 0 && _applySaveBtn.IsEnabled)
+            {
+                var choice = MessageBox.Show(
+                    _owner,
+                    Loc.Get("launch_unsaved_prompt"),
+                    Loc.Get("launch_title"),
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Question);
+                if (choice == MessageBoxResult.Cancel) return;
+                if (choice == MessageBoxResult.Yes)
+                {
+                    _launchAfterSave = true;
+                    OnApplyAndSaveClick(_applySaveBtn, new RoutedEventArgs());
+                    return;
+                }
+            }
+
+            LaunchStoneshardGame();
+        }
+
+        private void LaunchStoneshardGame()
+        {
+            try
+            {
+                if (_gameEnv == null) RefreshGameEnvironment();
+                if (_gameEnv != null && _gameEnv.IsSteamInstall)
+                {
+                    Process.Start(new ProcessStartInfo("steam://rungameid/625960") { UseShellExecute = true });
+                    return;
+                }
+                if (_gameEnv != null && !string.IsNullOrEmpty(_gameEnv.GameExePath) && File.Exists(_gameEnv.GameExePath))
+                {
+                    Process.Start(new ProcessStartInfo(_gameEnv.GameExePath)
+                    {
+                        WorkingDirectory = _gameEnv.GameDirectory ?? Path.GetDirectoryName(_gameEnv.GameExePath),
+                        UseShellExecute = true
+                    });
+                    return;
+                }
+                MessageBox.Show(_owner, Loc.Get("launch_not_found"), Loc.Get("launch_title"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch (Exception ex)
+            {
+                _bridge.LogError(ex, "启动游戏失败");
+                MessageBox.Show(_owner, ex.Message, Loc.Get("launch_title"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private static bool IsGameProcessRunning()
+        {
+            try
+            {
+                var procs = Process.GetProcessesByName("StoneShard");
+                bool running = procs != null && procs.Length > 0;
+                if (procs != null)
+                {
+                    foreach (var p in procs) { try { p.Dispose(); } catch { } }
+                }
+                return running;
+            }
+            catch
+            {
+                return false;
             }
         }
 

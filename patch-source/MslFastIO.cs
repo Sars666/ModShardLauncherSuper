@@ -274,7 +274,7 @@ namespace MslWorkbench
             {
                 list.Add((orderedModFiles[i].Name, orderedModFiles[i].Path));
             }
-            return TryReplayPrefixCache(baseFilePath, "v2.0.0-super", list, out int replayed) ? replayed : 0;
+            return TryReplayPrefixCache(baseFilePath, "v2.0.1-super", list, out int replayed) ? replayed : 0;
         }
 
         private static void SavePrefixCheckpointHook(
@@ -293,7 +293,7 @@ namespace MslWorkbench
             {
                 prefix.Add((orderedModFiles[i].Name, orderedModFiles[i].Path));
             }
-            CapturePrefixSnapshot(data, baseFilePath, "v2.0.0-super", prefix);
+            CapturePrefixSnapshot(data, baseFilePath, "v2.0.1-super", prefix);
         }
 
         private static UndertaleData ReadUndertaleDataFromBytes(byte[] rawBytes, string baseFilePath)

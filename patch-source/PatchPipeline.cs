@@ -127,6 +127,10 @@ namespace MslWorkbench
                                 _bridge.SetModPatchStatus(request.OrderedMods[r].RawModFile, 2);
                             }
                             _bridge.SavedDataPath = request.OutputDataPath;
+                            _bridge.LogInfo(string.Format("文件写出成功: {0} ({1:0.00} MB，L3 缓存复用耗时 {2} ms)",
+                                request.OutputDataPath,
+                                (cachedInfo.Exists ? cachedInfo.Length : 0) / (1024.0 * 1024.0),
+                                totalWatch.ElapsedMilliseconds));
                             Report(new PatchProgressSnapshot
                             {
                                 Stage = PipelineStage.WriteSucceeded,

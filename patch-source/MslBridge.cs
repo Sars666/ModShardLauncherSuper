@@ -116,7 +116,7 @@ namespace MslWorkbench
             var mainType = mainWindow.GetType();
             MslAssembly = mainType.Assembly;
 
-            MslVersion = (mainType.GetField("mslVersion", AnyInstance)?.GetValue(mainWindow) as string) ?? "v2.0.0-super";
+            MslVersion = (mainType.GetField("mslVersion", AnyInstance)?.GetValue(mainWindow) as string) ?? "v2.0.1-super";
             UtmtVersion = (mainType.GetField("utmtlibVersion", AnyInstance)?.GetValue(mainWindow) as string)
                 ?? (typeof(UndertaleCode).Assembly.GetName().Version?.ToString() ?? "0.6.1");
 
@@ -131,7 +131,7 @@ namespace MslWorkbench
         {
             MainWindow = null;
             MslAssembly = typeof(ModLoader).Assembly;
-            MslVersion = "v2.0.0-super";
+            MslVersion = "v2.0.1-super";
             UtmtVersion = typeof(UndertaleCode).Assembly.GetName().Version?.ToString() ?? "0.6.1";
             _mslResetFastContextMethod = typeof(Msl).GetMethod("ResetFastDecompileContext", AnyStatic);
         }

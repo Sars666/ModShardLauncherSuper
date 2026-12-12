@@ -188,7 +188,18 @@ namespace MslWorkbench
             { "set_engine_line", new[] { "MSL 版本：{0}    |    UTMT 版本：{1}    |    运行时：.NET {2}", "MSL: {0}    |    UTMT: {1}    |    Runtime: .NET {2}", "MSL: {0}    |    UTMT: {1}    |    Среда: .NET {2}" } },
             { "enabled_yes", new[] { "已启用", "Enabled", "Включён" } },
             { "enabled_no", new[] { "未检测到", "Not Detected", "Не обнаружен" } },
-            { "set_cfg_prefix", new[] { "工作台配置：", "Workbench config: ", "Конфиг панели: " } }
+            { "set_cfg_prefix", new[] { "工作台配置：", "Workbench config: ", "Конфиг панели: " } },
+
+            // Game Version, Branch & Launch
+            { "game_ver_branch", new[] { "游戏 v{0} · 测试分支: {1}", "Game v{0} · Branch: {1}", "Игра v{0} · Ветка: {1}" } },
+            { "game_ver_stable", new[] { "游戏 v{0} · 正式版", "Game v{0} · Stable", "Игра v{0} · Стабильная" } },
+            { "game_branch_only", new[] { "测试分支: {0}", "Branch: {0}", "Ветка: {0}" } },
+            { "mod_ver_mismatch", new[] { "⚠ 目标版本 {0} (当前 {1})", "⚠ Target {0} (Game {1})", "⚠ Цель {0} (Игра {1})" } },
+            { "btn_launch_game", new[] { "开始游戏", "Launch Game", "Запуск игры" } },
+            { "launch_title", new[] { "启动 Stoneshard", "Launch Stoneshard", "Запуск Stoneshard" } },
+            { "launch_already_running", new[] { "检测到 StoneShard.exe 已经在运行中。", "StoneShard.exe is already running.", "StoneShard.exe уже запущен." } },
+            { "launch_not_found", new[] { "未在游戏目录找到 StoneShard.exe，请检查输出位置或手动从 Steam 启动。", "StoneShard.exe was not found in the game folder.", "StoneShard.exe не найден в папке игры." } },
+            { "launch_unsaved_prompt", new[] { "当前有未保存的模组更改，是否先「应用模组并保存」再启动游戏？\n\n• 是：先保存再自动启动游戏\n• 否：直接启动当前游戏（不含本次未保存更改）\n• 取消：留在工作台", "You have unsaved mod changes. Apply & save before launching?\n\n• Yes: Save first, then launch\n• No: Launch current game as-is\n• Cancel: Stay in workbench", "Есть несохранённые изменения модов. Сохранить перед запуском?\n\n• Да: сначала сохранить, затем запустить\n• Нет: запустить текущую версию\n• Отмена: остаться в лаунчере" } }
         };
 
         public static UiLang FromSettingString(string value)

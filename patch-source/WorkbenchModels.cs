@@ -146,6 +146,38 @@ namespace MslWorkbench
             }
         }
 
+        private string _gameVersionForCompare = "";
+
+        public string GameVersionForCompare => _gameVersionForCompare;
+
+        public string VersionMismatchText
+        {
+            get
+            {
+                if (!GameEnvironmentInfo.IsVersionMismatch(TargetVersion, _gameVersionForCompare)) return "";
+                return Loc.Fmt("mod_ver_mismatch", TargetVersion.Trim(), _gameVersionForCompare);
+            }
+        }
+
+        public System.Windows.Visibility VersionMismatchVisibility
+        {
+            get
+            {
+                return GameEnvironmentInfo.IsVersionMismatch(TargetVersion, _gameVersionForCompare)
+                    ? System.Windows.Visibility.Visible
+                    : System.Windows.Visibility.Collapsed;
+            }
+        }
+
+        public void UpdateGameVersionCompatibility(string gameVersion)
+        {
+            var next = gameVersion ?? "";
+            if (_gameVersionForCompare == next) return;
+            _gameVersionForCompare = next;
+            OnPropertyChanged(nameof(VersionMismatchText));
+            OnPropertyChanged(nameof(VersionMismatchVisibility));
+        }
+
         public string Subtitle
         {
             get
@@ -263,6 +295,8 @@ namespace MslWorkbench
             OnPropertyChanged(nameof(ExtraMetaText));
             OnPropertyChanged(nameof(ExpandButtonText));
             OnPropertyChanged(nameof(StatusText));
+            OnPropertyChanged(nameof(VersionMismatchText));
+            OnPropertyChanged(nameof(VersionMismatchVisibility));
         }
 
         public Brush StatusBrush
@@ -677,6 +711,152 @@ namespace MslWorkbench
         {
             if (disposing) _inner.Dispose();
             base.Dispose(disposing);
+        }
+    }
+
+    public sealed class GameEnvironmentInfo
+    {
+        public string GameDirectory;
+        public string GameExePath;
+        public string GameVersion;
+        public bool IsSteamInstall;
+        public string BetaBranch;
+
+        public static GameEnvironmentInfo Detect(string baseDataPath, string outputDataPath)
+        {
+            var info = new GameEnvironmentInfo();
+            string exePath = FindGameExe(outputDataPath, baseDataPath);
+            if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+            {
+                info.GameExePath = exePath;
+                info.GameDirectory = Path.GetDirectoryName(exePath);
+                try
+                {
+                    var fvi = System.Diagnostics.FileVersionInfo.GetVersionInfo(exePath);
+                    string ver = !string.IsNullOrWhiteSpace(fvi.FileVersion) ? fvi.FileVersion : fvi.ProductVersion;
+                    if (!string.IsNullOrWhiteSpace(ver))
+                    {
+                        info.GameVersion = ver.Trim();
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            string probeDir = info.GameDirectory;
+            if (string.IsNullOrEmpty(probeDir))
+            {
+                probeDir = TryGetDir(outputDataPath) ?? TryGetDir(baseDataPath);
+            }
+            if (!string.IsNullOrEmpty(probeDir))
+            {
+                DetectSteamManifest(probeDir, info);
+            }
+            return info;
+        }
+
+        private static string TryGetDir(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path)) return null;
+                var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+                return Directory.Exists(dir) ? dir : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string FindGameExe(string outputDataPath, string baseDataPath)
+        {
+            var candidates = new List<string>();
+            void AddCandidateDir(string dir)
+            {
+                if (string.IsNullOrEmpty(dir)) return;
+                candidates.Add(Path.Combine(dir, "StoneShard.exe"));
+                candidates.Add(Path.Combine(dir, "Stoneshard.exe"));
+            }
+
+            AddCandidateDir(TryGetDir(outputDataPath));
+            AddCandidateDir(TryGetDir(baseDataPath));
+            var launcherDir = WorkbenchConfig.GetLauncherDirectory();
+            AddCandidateDir(launcherDir);
+            try
+            {
+                var parent = Directory.GetParent(launcherDir);
+                if (parent != null) AddCandidateDir(parent.FullName);
+            }
+            catch { }
+
+            foreach (var p in candidates)
+            {
+                try
+                {
+                    if (File.Exists(p)) return p;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static void DetectSteamManifest(string gameDir, GameEnvironmentInfo info)
+        {
+            try
+            {
+                // Stoneshard is typically at <steamapps>\common\Stoneshard
+                var cur = new DirectoryInfo(gameDir);
+                for (int i = 0; i < 3 && cur != null; i++)
+                {
+                    string acf = Path.Combine(cur.FullName, "appmanifest_625960.acf");
+                    if (File.Exists(acf))
+                    {
+                        info.IsSteamInstall = true;
+                        string text = File.ReadAllText(acf, Encoding.UTF8);
+                        var m = System.Text.RegularExpressions.Regex.Match(
+                            text,
+                            "\"BetaKey\"\\s+\"([^\"]+)\"",
+                            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (m.Success)
+                        {
+                            info.BetaBranch = m.Groups[1].Value.Trim();
+                        }
+                        return;
+                    }
+                    cur = cur.Parent;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public static bool IsVersionMismatch(string modTargetVersion, string gameVersion)
+        {
+            if (string.IsNullOrWhiteSpace(modTargetVersion) || string.IsNullOrWhiteSpace(gameVersion)) return false;
+            string modTrim = modTargetVersion.Trim();
+            if (modTrim == "0.0.0.0" || modTrim == "0.0.0" ||
+                modTrim.Equals("Unknown", StringComparison.OrdinalIgnoreCase) ||
+                modTrim == "未知")
+            {
+                return false;
+            }
+
+            if (!TryParseMajorMinorBuild(modTrim, out int m1, out int m2, out int m3)) return false;
+            if (!TryParseMajorMinorBuild(gameVersion.Trim(), out int g1, out int g2, out int g3)) return false;
+            return m1 != g1 || m2 != g2 || m3 != g3;
+        }
+
+        private static bool TryParseMajorMinorBuild(string s, out int p1, out int p2, out int p3)
+        {
+            p1 = p2 = p3 = 0;
+            var m = System.Text.RegularExpressions.Regex.Match(s, @"(\d+)\.(\d+)\.(\d+)");
+            if (!m.Success) return false;
+            return int.TryParse(m.Groups[1].Value, out p1)
+                && int.TryParse(m.Groups[2].Value, out p2)
+                && int.TryParse(m.Groups[3].Value, out p3);
         }
     }
 }

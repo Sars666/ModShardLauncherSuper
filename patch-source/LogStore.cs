@@ -53,7 +53,8 @@ namespace MslWorkbench
             "[Validator]",
             "[Cache]",
             "[L2]",
-            "[L3]"
+            "[L3]",
+            "L3 "
         };
 
         private readonly object _gate = new object();
