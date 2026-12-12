@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -27,6 +28,9 @@ namespace MslWorkbench
             private readonly List<T> _unnamedPending = new List<T>();
             private int _indexedCount;
             private object _firstItemRef;
+            private object _lastItemRef;
+            private volatile bool _dirty;
+            private bool _subscribed;
 
             public T Lookup(IList<T> list, string name, bool ignoreCase)
             {
@@ -89,11 +93,12 @@ namespace MslWorkbench
                 if (list == null || item == null) return;
                 lock (_sync)
                 {
-                    if (list.Count == _indexedCount + 1 && ReferenceEquals(list[_indexedCount], item))
+                    if (!_dirty && list.Count == _indexedCount + 1 && ReferenceEquals(list[_indexedCount], item))
                     {
                         IndexItemLocked(item);
                         _indexedCount = list.Count;
                         if (_indexedCount == 1) _firstItemRef = item;
+                        _lastItemRef = item;
                     }
                     else
                     {
@@ -102,30 +107,45 @@ namespace MslWorkbench
                 }
             }
 
+            private void EnsureSubscribedLocked(IList<T> list)
+            {
+                if (_subscribed) return;
+                if (list is INotifyCollectionChanged ncc)
+                {
+                    ncc.CollectionChanged += (_, e) =>
+                    {
+                        if (e.Action != NotifyCollectionChangedAction.Add ||
+                            (e.NewStartingIndex >= 0 && e.NewStartingIndex < _indexedCount))
+                        {
+                            _dirty = true;
+                        }
+                    };
+                }
+                _subscribed = true;
+            }
+
             private void SyncLocked(IList<T> list)
             {
+                EnsureSubscribedLocked(list);
                 int count = list.Count;
                 if (count == 0)
                 {
-                    if (_indexedCount != 0)
+                    if (_indexedCount != 0 || _dirty)
                     {
                         _byNameOrdinal.Clear();
                         _byNameIgnoreCase = null;
                         _unnamedPending.Clear();
                         _indexedCount = 0;
                         _firstItemRef = null;
+                        _lastItemRef = null;
+                        _dirty = false;
                     }
                     return;
                 }
 
-                if (_indexedCount == 0)
-                {
-                    RebuildLocked(list);
-                    return;
-                }
-
-                // Detect removals or head mutations (such as Msl.AddFunction rotating Code[0] to end).
-                if (count < _indexedCount)
+                if (_dirty || _indexedCount == 0 || count < _indexedCount ||
+                    !ReferenceEquals(list[0], _firstItemRef) ||
+                    !ReferenceEquals(list[_indexedCount - 1], _lastItemRef))
                 {
                     RebuildLocked(list);
                     return;
@@ -138,13 +158,7 @@ namespace MslWorkbench
                         IndexItemLocked(list[i]);
                     }
                     _indexedCount = count;
-                }
-
-                // If list[0] changed without shrinking (e.g. swap or Add+RemoveAt(0)), rebuild if needed only on miss,
-                // OR update _firstItemRef; note that Add+RemoveAt(0) keeps the same element set.
-                if (!ReferenceEquals(list[0], _firstItemRef))
-                {
-                    _firstItemRef = list[0];
+                    _lastItemRef = list[count - 1];
                 }
             }
 
@@ -163,6 +177,8 @@ namespace MslWorkbench
 
                 _indexedCount = count;
                 _firstItemRef = count > 0 ? (object)list[0] : null;
+                _lastItemRef = count > 0 ? (object)list[count - 1] : null;
+                _dirty = false;
             }
 
             private void BuildIgnoreCaseLocked(IList<T> list)
@@ -225,6 +241,9 @@ namespace MslWorkbench
                 new Dictionary<string, (UndertaleString, int)>(StringComparer.Ordinal);
             private int _indexedCount;
             private UndertaleString _firstRef;
+            private UndertaleString _lastRef;
+            private volatile bool _dirty;
+            private bool _subscribed;
 
             public UndertaleString MakeString(IList<UndertaleString> list, string content, bool createNew)
             {
@@ -253,6 +272,7 @@ namespace MslWorkbench
                     _map.TryAdd(content, (created, idx));
                     _indexedCount = list.Count;
                     if (_indexedCount == 1) _firstRef = created;
+                    _lastRef = created;
                     return created;
                 }
             }
@@ -288,6 +308,7 @@ namespace MslWorkbench
                     _map.TryAdd(content, (created, index));
                     _indexedCount = list.Count;
                     if (_indexedCount == 1) _firstRef = created;
+                    _lastRef = created;
                     return created;
                 }
             }
@@ -301,21 +322,43 @@ namespace MslWorkbench
                 }
             }
 
+            private void EnsureSubscribedLocked(IList<UndertaleString> list)
+            {
+                if (_subscribed) return;
+                if (list is INotifyCollectionChanged ncc)
+                {
+                    ncc.CollectionChanged += (_, e) =>
+                    {
+                        if (e.Action != NotifyCollectionChangedAction.Add ||
+                            (e.NewStartingIndex >= 0 && e.NewStartingIndex < _indexedCount))
+                        {
+                            _dirty = true;
+                        }
+                    };
+                }
+                _subscribed = true;
+            }
+
             private void SyncLocked(IList<UndertaleString> list)
             {
+                EnsureSubscribedLocked(list);
                 int count = list.Count;
                 if (count == 0)
                 {
-                    if (_indexedCount != 0)
+                    if (_indexedCount != 0 || _dirty)
                     {
                         _map.Clear();
                         _indexedCount = 0;
                         _firstRef = null;
+                        _lastRef = null;
+                        _dirty = false;
                     }
                     return;
                 }
 
-                if (_indexedCount == 0 || count < _indexedCount || !ReferenceEquals(list[0], _firstRef))
+                if (_dirty || _indexedCount == 0 || count < _indexedCount ||
+                    !ReferenceEquals(list[0], _firstRef) ||
+                    !ReferenceEquals(list[_indexedCount - 1], _lastRef))
                 {
                     RebuildLocked(list);
                     return;
@@ -332,6 +375,7 @@ namespace MslWorkbench
                         }
                     }
                     _indexedCount = count;
+                    _lastRef = list[count - 1];
                 }
             }
 
@@ -350,6 +394,8 @@ namespace MslWorkbench
                 }
                 _indexedCount = count;
                 _firstRef = count > 0 ? list[0] : null;
+                _lastRef = count > 0 ? list[count - 1] : null;
+                _dirty = false;
             }
         }
 
@@ -360,6 +406,9 @@ namespace MslWorkbench
                 new Dictionary<string, UndertaleCodeLocals>(StringComparer.Ordinal);
             private int _indexedCount;
             private UndertaleCodeLocals _firstRef;
+            private UndertaleCodeLocals _lastRef;
+            private volatile bool _dirty;
+            private bool _subscribed;
 
             public UndertaleCodeLocals Lookup(IList<UndertaleCodeLocals> list, UndertaleCode code)
             {
@@ -387,21 +436,43 @@ namespace MslWorkbench
                 }
             }
 
+            private void EnsureSubscribedLocked(IList<UndertaleCodeLocals> list)
+            {
+                if (_subscribed) return;
+                if (list is INotifyCollectionChanged ncc)
+                {
+                    ncc.CollectionChanged += (_, e) =>
+                    {
+                        if (e.Action != NotifyCollectionChangedAction.Add ||
+                            (e.NewStartingIndex >= 0 && e.NewStartingIndex < _indexedCount))
+                        {
+                            _dirty = true;
+                        }
+                    };
+                }
+                _subscribed = true;
+            }
+
             private void SyncLocked(IList<UndertaleCodeLocals> list)
             {
+                EnsureSubscribedLocked(list);
                 int count = list.Count;
                 if (count == 0)
                 {
-                    if (_indexedCount != 0)
+                    if (_indexedCount != 0 || _dirty)
                     {
                         _byName.Clear();
                         _indexedCount = 0;
                         _firstRef = null;
+                        _lastRef = null;
+                        _dirty = false;
                     }
                     return;
                 }
 
-                if (_indexedCount == 0 || count < _indexedCount || !ReferenceEquals(list[0], _firstRef))
+                if (_dirty || _indexedCount == 0 || count < _indexedCount ||
+                    !ReferenceEquals(list[0], _firstRef) ||
+                    !ReferenceEquals(list[_indexedCount - 1], _lastRef))
                 {
                     RebuildLocked(list);
                     return;
@@ -416,6 +487,7 @@ namespace MslWorkbench
                         if (k != null) _byName.TryAdd(k, item);
                     }
                     _indexedCount = count;
+                    _lastRef = list[count - 1];
                 }
             }
 
@@ -432,6 +504,8 @@ namespace MslWorkbench
                 }
                 _indexedCount = count;
                 _firstRef = count > 0 ? list[0] : null;
+                _lastRef = count > 0 ? list[count - 1] : null;
+                _dirty = false;
             }
         }
 
@@ -448,6 +522,9 @@ namespace MslWorkbench
                 new Dictionary<UndertaleVariable, int>(ReferenceEqualityComparer.Instance);
             private int _indexedCount;
             private UndertaleVariable _firstRef;
+            private UndertaleVariable _lastRef;
+            private volatile bool _dirty;
+            private bool _subscribed;
 
             public int IndexOfRef(IList<UndertaleVariable> list, UndertaleVariable target)
             {
@@ -528,11 +605,12 @@ namespace MslWorkbench
                 if (list == null || v == null) return;
                 lock (_sync)
                 {
-                    if (list.Count == _indexedCount + 1 && idx == _indexedCount && ReferenceEquals(list[idx], v))
+                    if (!_dirty && list.Count == _indexedCount + 1 && idx == _indexedCount && ReferenceEquals(list[idx], v))
                     {
                         IndexOneLocked(v, idx);
                         _indexedCount = list.Count;
                         if (_indexedCount == 1) _firstRef = v;
+                        _lastRef = v;
                     }
                     else
                     {
@@ -541,12 +619,30 @@ namespace MslWorkbench
                 }
             }
 
+            private void EnsureSubscribedLocked(IList<UndertaleVariable> list)
+            {
+                if (_subscribed) return;
+                if (list is INotifyCollectionChanged ncc)
+                {
+                    ncc.CollectionChanged += (_, e) =>
+                    {
+                        if (e.Action != NotifyCollectionChangedAction.Add ||
+                            (e.NewStartingIndex >= 0 && e.NewStartingIndex < _indexedCount))
+                        {
+                            _dirty = true;
+                        }
+                    };
+                }
+                _subscribed = true;
+            }
+
             private void SyncLocked(IList<UndertaleVariable> list)
             {
+                EnsureSubscribedLocked(list);
                 int count = list.Count;
                 if (count == 0)
                 {
-                    if (_indexedCount != 0)
+                    if (_indexedCount != 0 || _dirty)
                     {
                         _byNameFirst.Clear();
                         _byNameInst.Clear();
@@ -554,11 +650,15 @@ namespace MslWorkbench
                         _indexByRef.Clear();
                         _indexedCount = 0;
                         _firstRef = null;
+                        _lastRef = null;
+                        _dirty = false;
                     }
                     return;
                 }
 
-                if (_indexedCount == 0 || count < _indexedCount || !ReferenceEquals(list[0], _firstRef))
+                if (_dirty || _indexedCount == 0 || count < _indexedCount ||
+                    !ReferenceEquals(list[0], _firstRef) ||
+                    !ReferenceEquals(list[_indexedCount - 1], _lastRef))
                 {
                     RebuildLocked(list);
                     return;
@@ -571,6 +671,7 @@ namespace MslWorkbench
                         IndexOneLocked(list[i], i);
                     }
                     _indexedCount = count;
+                    _lastRef = list[count - 1];
                 }
             }
 
@@ -591,6 +692,8 @@ namespace MslWorkbench
                 }
                 _indexedCount = count;
                 _firstRef = count > 0 ? list[0] : null;
+                _lastRef = count > 0 ? list[count - 1] : null;
+                _dirty = false;
             }
 
             private void IndexOneLocked(UndertaleVariable v, int idx)
@@ -662,6 +765,7 @@ namespace MslWorkbench
             public void MarkCodeDirty(UndertaleCode code)
             {
                 if (code == null) return;
+                ScriptChanges.RecordWrite(code.Name?.Content);
                 lock (_sync)
                 {
                     DirtyCodes.Add(code);
@@ -1167,6 +1271,7 @@ namespace MslWorkbench
                 var code = ByName(data.Code, fileName, false);
                 if (code == null)
                 {
+                    ScriptChanges.RecordMissing(fileName);
                     throw new InvalidOperationException("Sequence contains no matching element: " + fileName);
                 }
                 if (VerboseLookupLogging)
@@ -1464,6 +1569,17 @@ namespace MslWorkbench
                 cached.Source = source;
             }
             return source;
+        }
+
+        /// <summary>
+        /// Trampoline target for H-MSL ModShardLauncher.Msl.GetCachedGmlText(string, UndertaleCode).
+        /// Uses MslFastIndex's revision + structural fingerprint GML cache backed by MslFastDecompile's .vidx context.
+        /// </summary>
+        public static string MslGetCachedGmlText(string name, UndertaleCode code)
+        {
+            if (code == null) return string.Empty;
+            var ctx = MslFastDecompile.GetFastDecompileContext();
+            return MslDecompileLastGml(code, ctx, null) ?? string.Empty;
         }
 
         /// <summary>

@@ -27,7 +27,8 @@ Write-Output '=== [2/3] Running MslSuperBuilder (Mono.Cecil Trampolines) ==='
 dotnet run --project (Join-Path $srcDir 'MslSuperBuilder\MslSuperBuilder.csproj') -c Release -- `
     --base-libs $baseLibs `
     --workbench-dll $wbDll `
-    --out-dir $stageDir
+    --out-dir $stageDir `
+    --msle-dll (Join-Path $baseLibs 'ModShardLauncher.Enhanced.dll')
 if ($LASTEXITCODE -ne 0) { throw 'MslSuperBuilder trampoline injection failed.' }
 
 if ($SkipPublish) {

@@ -2,9 +2,11 @@
 
 [English](README.md) | 中文
 
-**MSL-Super (v2.0.2)** 是面向《紫色晶石（Stoneshard）》的新一代 **.NET 10** 自包含单文件 **ModShardLauncher** 极速增强工作台（基于官方 [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) `v0.13.2.0` / UTMT `v0.6.1.0`）。
+**MSL-Super (v2.1.0 Beta)** 是面向《紫色晶石（Stoneshard）》的新一代 **.NET 10** 自包含单文件 **ModShardLauncher** 极速增强工作台（基于官方 [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) `v0.13.2.0` / UTMT `v0.6.1.0`）。
 
-v2.0.2 从底层引擎、兼容性管线、贴图打包到界面稳定性全面重构：**暖索引全量实打提速 4–6 倍以上，L3 缓存复用可实现 1 秒内秒级出包（实测最高 ~300x+）**；彻底修复含 GML 2.3 struct/lambda 的模组（如 *HorseRiding*）导致的 `data.win` 损坏问题，原生兼容 `.NET 6` 与 `.NET 10`（MSL-E）模组，并内置两阶段毫秒级完整性自检闸门。
+工作台会记住勾选状态和加载顺序。勾选「智能排序」可优先恢复同一底包上次打包成功的顺序。手动移动模组会关闭智能排序。
+
+如果失败信息指向先前被其他模组修改的脚本，智能排序会调整顺序，从底包重试一次。如果两次失败都指向同一对模组，工作台会显示两次错误。你可以取消并保留原队列，或禁用其中一个模组并继续打包。禁用会保存到配置中。打包校验通过后，仍需在游戏内确认功能。
 
 - **GitHub Releases 下载**：https://github.com/Sars666/ModShardLauncherSuper/releases
 - **Nexus Mods 页面**：https://www.nexusmods.com/stoneshard/mods/468
@@ -13,7 +15,7 @@ v2.0.2 从底层引擎、兼容性管线、贴图打包到界面稳定性全面�
 
 ## 相比原版 MSL 解决了什么？
 
-| 原版 MSL 痛点 | MSL-Super v2.0.2 改进 |
+| 原版 MSL 痛点 | MSL-Super v2.1.0 Beta 改进 |
 | --- | --- |
 | 多模组打包极慢，反复重扫全库 | **L1/L2/L3 多层引擎**：O(1) 哈希索引、增量反编译上下文、字节码直扫、表格直读写、WIC 并行贴图与 `.vidx`/`.mtex`/L3 缓存（全量实打提速 **4–6x+**，缓存复用 **< 1s / 最高 ~390x**） |
 | 需另装 .NET 运行时、体积臃肿 (~218 MB) | **自包含 .NET 10 单文件 (~77.6 MB)**：免装 .NET 开箱即用，原生同时兼容 `.NET 6` 与 `.NET 10` 模组 |
@@ -41,7 +43,7 @@ v2.0.2 从底层引擎、兼容性管线、贴图打包到界面稳定性全面�
 
 ## 快速开始
 
-1. 前往 [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) 下载最新版 **`MSL-Super-v2.0.2-win-x64.zip`**，解压到 Stoneshard 游戏目录下（例如 `Stoneshard\MSL-Super\`）。
+1. 前往 [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases/tag/v2.1.0-beta) 下载预发布版 **`MSL-Super-v2.1.0-beta-win-x64.zip`**，解压到 Stoneshard 游戏目录下（例如 `Stoneshard\MSL-Super\`）。
 2. 将 `.sml` 模组文件放入 `MSL-Super\Mods\`。
 3. 双击运行 **`ModShardLauncherSuper.exe`**（无需额外安装 .NET）：
    - 首次运行时，顶部会自动探测游戏目录的 `data.win` 作为底包和输出目标，并安全备份为 **`vanilla.win`**。
@@ -51,7 +53,7 @@ v2.0.2 从底层引擎、兼容性管线、贴图打包到界面稳定性全面�
 
 ## 从源码构建
 
-需要 Windows x64 环境下的 **.NET 10 SDK** 与 PowerShell：
+请先自行准备 `patch-source/.base-libs/` 中的底座 DLL。构建需要 Windows x64 环境下的 **.NET 10 SDK** 与 PowerShell：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\patch-source\build-super.ps1

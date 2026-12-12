@@ -7,6 +7,7 @@
     <Nullable>disable</Nullable>
     <Optimize>true</Optimize>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblySearchPaths>{HintPathFromItem};{TargetFrameworkDirectory};{RawFileName}</AssemblySearchPaths>
     <AssemblyName>MslWorkbench</AssemblyName>
     <RootNamespace>MslWorkbench</RootNamespace>
     <GenerateDependencyFile>false</GenerateDependencyFile>

@@ -46,12 +46,14 @@ namespace MslSuperBuilder
         private static readonly TrampolineSpec[] Trampolines =
         {
             // === 1. Stability & Infrastructure (stability-auditor) ===
-            new("MSL", "ModShardLauncher.Main", "AttachLogViewer", Array.Empty<string>(),
-                "MslWorkbench.WorkbenchApp", "Attach", Required: true),
             new("MSL", "ModShardLauncher.UserSettings", "LoadSettings", Array.Empty<string>(),
                 "MslWorkbench.SafeSettings", "LoadSettings", Required: true),
             new("MSL", "ModShardLauncher.UserSettings", "SaveSettings", Array.Empty<string>(),
                 "MslWorkbench.SafeSettings", "SaveSettings", Required: true),
+            new("MSL", "ModShardLauncher.HmslInstallationPaths", "get_InstallRoot", Array.Empty<string>(),
+                "MslWorkbench.WorkbenchConfig", "GetLauncherDirectory", Required: false),
+            new("MSL", "ModShardLauncher.UserSettings", "CheckLog", new[] { "System.Boolean" },
+                "MslWorkbench.SafeSettings", "UpdateConsoleLogLevel", Required: true),
 
             // === 2. Compatibility & Fast Texture Loader (compat-auditor, #22) ===
             new("MSL", "ModShardLauncher.Msl", "AddCode",
@@ -142,30 +144,20 @@ namespace MslSuperBuilder
             new("MSL", "ModShardLauncher.AssemblyWrapper", "GetRefVariableOrCreate",
                 new[] { "System.String", "UndertaleModLib.Models.UndertaleInstruction/InstanceType" },
                 "MslWorkbench.MslFastIndex", "AssemblyWrapperGetRefVariableOrCreate", Required: true),
-            new("MSL", "ModShardLauncher.Msl", "ClearLastGml",
-                Array.Empty<string>(),
-                "MslWorkbench.MslFastIndex", "MslClearLastGml", Required: true),
-            new("MSL", "ModShardLauncher.Msl", "DecompileLastGml",
-                new[] { "UndertaleModLib.Models.UndertaleCode", "UndertaleModLib.Decompiler.GlobalDecompileContext", "System.Action`1<System.String>" },
-                "MslWorkbench.MslFastIndex", "MslDecompileLastGml", Required: true),
-            new("MSL", "ModShardLauncher.Msl", "GetFastDecompileContext",
-                Array.Empty<string>(),
-                "MslWorkbench.MslFastDecompile", "GetFastDecompileContext", Required: true),
-            new("MSL", "ModShardLauncher.Msl", "ResetFastDecompileContext",
-                Array.Empty<string>(),
-                "MslWorkbench.MslFastDecompile", "ResetFastDecompileContext", Required: true),
             new("MSL", "ModShardLauncher.ModLoader", "GetTable",
                 new[] { "System.String" },
                 "MslWorkbench.MslFastTableEngine", "GetTable", Required: true),
             new("MSL", "ModShardLauncher.ModLoader", "SetTable",
                 new[] { "System.Collections.Generic.List`1<System.String>", "System.String" },
                 "MslWorkbench.MslFastTableEngine", "SetTable", Required: true),
-            new("MSL", "ModShardLauncher.DataLoader", "LoadUmt",
-                new[] { "System.String" },
-                "MslWorkbench.MslFastIO", "LoadUmt", Required: true),
-            new("MSL", "ModShardLauncher.DataLoader", "SaveTempWithUmt",
-                new[] { "System.String" },
-                "MslWorkbench.MslFastIO", "SaveTempWithUmt", Required: true),
+        };
+
+        private static readonly (string Method, string[] Params, string HookType, string HookMethod)[] OptionalTrampolinesOrAdd =
+        {
+            ("ClearLastGml", Array.Empty<string>(), "MslWorkbench.MslFastIndex", "MslClearLastGml"),
+            ("DecompileLastGml", new[] { "UndertaleModLib.Models.UndertaleCode", "UndertaleModLib.Decompiler.GlobalDecompileContext", "System.Action`1<System.String>" }, "MslWorkbench.MslFastIndex", "MslDecompileLastGml"),
+            ("GetFastDecompileContext", Array.Empty<string>(), "MslWorkbench.MslFastDecompile", "GetFastDecompileContext"),
+            ("ResetFastDecompileContext", Array.Empty<string>(), "MslWorkbench.MslFastDecompile", "ResetFastDecompileContext"),
         };
 
         private static readonly PrefixSuffixSpec[] PrefixSuffixHooks =
@@ -183,6 +175,22 @@ namespace MslSuperBuilder
                 "MslWorkbench.MslCompatEngine", "AddFunction",
                 new[] { "System.String", "System.String", "System.Boolean" },
                 Required: true),
+            new("MSL", "ModShardLauncher.Msl", "AddFunctionFromFile",
+                "MslWorkbench.MslCompatEngine", "AddFunctionFromFile",
+                new[] { "ModShardLauncher.ModFile", "System.String", "System.String" },
+                Required: true),
+            new("MSL", "ModShardLauncher.Msl", "AddSoundFromBytes",
+                "MslWorkbench.MslCompatEngine", "AddSoundFromBytes",
+                new[] { "System.String", "System.String", "System.Byte[]", "System.Single", "System.Single", "System.Boolean", "System.String" },
+                Required: true),
+            new("MSL", "ModShardLauncher.Msl", "AddSoundFromFile",
+                "MslWorkbench.MslCompatEngine", "AddSoundFromFile",
+                new[] { "System.String", "System.String", "System.Single", "System.Single", "System.Boolean", "System.String" },
+                Required: true),
+            new("MSL", "ModShardLauncher.Msl", "GetSound",
+                "MslWorkbench.MslCompatEngine", "GetSound",
+                new[] { "System.String" },
+                Required: true),
         };
 
         public static int Main(string[] args)
@@ -190,18 +198,26 @@ namespace MslSuperBuilder
             string baseLibsDir = null;
             string workbenchDll = null;
             string outDir = null;
+            string msleDll = null;
 
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--base-libs" && i + 1 < args.Length) baseLibsDir = args[++i];
                 else if (args[i] == "--workbench-dll" && i + 1 < args.Length) workbenchDll = args[++i];
                 else if (args[i] == "--out-dir" && i + 1 < args.Length) outDir = args[++i];
+                else if (args[i] == "--msle-dll" && i + 1 < args.Length) msleDll = args[++i];
             }
 
             if (string.IsNullOrEmpty(baseLibsDir) || string.IsNullOrEmpty(workbenchDll) || string.IsNullOrEmpty(outDir))
             {
-                Console.Error.WriteLine("Usage: MslSuperBuilder --base-libs <dir> --workbench-dll <path> --out-dir <dir>");
+                Console.Error.WriteLine("Usage: MslSuperBuilder --base-libs <dir> --workbench-dll <path> --out-dir <dir> [--msle-dll <path>]");
                 return 2;
+            }
+
+            if (string.IsNullOrEmpty(msleDll))
+            {
+                string defaultMsle = Path.Combine(baseLibsDir, "ModShardLauncher.Enhanced.dll");
+                if (File.Exists(defaultMsle)) msleDll = defaultMsle;
             }
 
             Directory.CreateDirectory(outDir);
@@ -248,6 +264,14 @@ namespace MslSuperBuilder
 
             int installed = 0;
 
+            // 1.5 Transplant MSL-E types/methods into H-MSL before trampolines
+            if (!string.IsNullOrEmpty(msleDll) && File.Exists(msleDll))
+            {
+                Console.WriteLine($"[Builder] Transplanting MSL-E APIs from {Path.GetFileName(msleDll)}...");
+                using var msleAsm = AssemblyDefinition.ReadAssembly(msleDll, rp);
+                MslECloner.Transplant(mslAsm.MainModule, msleAsm.MainModule, wbAsm.MainModule);
+            }
+
             // 2. Apply method replacement trampolines
             foreach (var spec in Trampolines)
             {
@@ -255,12 +279,22 @@ namespace MslSuperBuilder
                 var targetType = FindType(targetAsm.MainModule, spec.TargetType);
                 if (targetType == null)
                 {
+                    if (!spec.Required)
+                    {
+                        Console.WriteLine($"[Builder] Optional   : {spec.TargetType}::{spec.TargetMethod} skipped (type absent in base DLL).");
+                        continue;
+                    }
                     throw new InvalidOperationException($"Target type not found in {spec.TargetAssembly}: {spec.TargetType}");
                 }
 
                 var tm = FindMethodByParams(targetType, spec.TargetMethod, spec.TargetParamTypes);
                 if (tm == null)
                 {
+                    if (!spec.Required)
+                    {
+                        Console.WriteLine($"[Builder] Optional   : {spec.TargetType}::{spec.TargetMethod} skipped (method absent in base DLL).");
+                        continue;
+                    }
                     throw new InvalidOperationException($"Target method not found: {spec.TargetType}::{spec.TargetMethod}({string.Join(", ", spec.TargetParamTypes)})");
                 }
 
@@ -301,7 +335,15 @@ namespace MslSuperBuilder
                 Console.WriteLine($"[Builder] Pre+Suf    #{++installed,2}: {tm.DeclaringType.Name}::{tm.Name} -> {prefixHook.Name} / {suffixHook.Name}");
             }
 
-            // 4. Add forwarding overloads (MSL-E 3-arg AddFunction)
+            // 3.5 Adaptive H-MSL / Vanilla hooks (Main attach, DataLoader I/O, Gml cache helpers, ModFile H-MSL streamless reads)
+            HookMainWorkbenchAttach(mslAsm.MainModule, wbAsm.MainModule, ref installed);
+            HookDesktopLogPath(mslAsm.MainModule, wbAsm.MainModule, ref installed);
+            HookDataLoaderIO(mslAsm.MainModule, wbAsm.MainModule, ref installed);
+            HookMslCacheMethods(mslAsm.MainModule, wbAsm.MainModule, ref installed);
+            HookModFileHmslMethods(mslAsm.MainModule, wbAsm.MainModule, ref installed);
+            RelaxHmslLocalizationFieldCountCheck(mslAsm.MainModule, ref installed);
+
+            // 4. Add forwarding overloads (MSL-E 3-arg AddFunction, AddFunctionFromFile)
             foreach (var spec in AddedOverloads)
             {
                 var targetAsm = spec.TargetAssembly == "MSL" ? mslAsm : utmtAsm;
@@ -328,6 +370,239 @@ namespace MslSuperBuilder
 
             Console.WriteLine($"[Builder] SUCCESS! Installed {installed} hooks cleanly. Output: {outDir}");
             return 0;
+        }
+
+        private static void HookDesktopLogPath(ModuleDefinition mslMod, ModuleDefinition wbMod, ref int installed)
+        {
+            var mainType = FindType(mslMod, "ModShardLauncher.Main");
+            var ctor = FindMethodByParams(mainType, ".ctor", Array.Empty<string>());
+            var instructions = ctor.Body.Instructions;
+            var format = instructions.FirstOrDefault(i => i.OpCode == OpCodes.Ldstr &&
+                Equals(i.Operand, "logs/log_{0}.txt"));
+            var logStoreType = FindType(wbMod, "MslWorkbench.LogStore");
+            var hook = FindHookMethod(logStoreType, "CreateSessionLogPath", []);
+            if (format == null || hook == null)
+            {
+                throw new InvalidOperationException("Cannot install the desktop session log path.");
+            }
+
+            int pathStart = instructions.IndexOf(format);
+            var setPath = instructions.FirstOrDefault(i => i.OpCode == OpCodes.Call &&
+                i.Operand is MethodReference method && method.Name == "set_CurrentLogPath");
+            if (setPath != null)
+            {
+                int pathEnd = instructions.IndexOf(setPath);
+                if (pathEnd <= pathStart)
+                {
+                    throw new InvalidOperationException("Cannot install the desktop session log path.");
+                }
+
+                // Replace the legacy minute-based path expression, keeping Main's logger and path setter.
+                format.OpCode = OpCodes.Call;
+                format.Operand = mslMod.ImportReference(hook);
+                for (int i = pathStart + 1; i < pathEnd; i++)
+                {
+                    instructions[i].OpCode = OpCodes.Nop;
+                    instructions[i].Operand = null;
+                }
+                Console.WriteLine($"[Builder] CtorInject #{++installed,2}: Main..ctor -> LogStore::CreateSessionLogPath (H-MSL)");
+                return;
+            }
+
+            // Vanilla 35fec305 passes String.Format("logs/log_{0}.txt", DateTime.Now.ToString("yyyyMMdd_HHmm")) directly to File(...).
+            int formatCallIdx = -1;
+            for (int i = pathStart + 1; i < Math.Min(instructions.Count, pathStart + 12); i++)
+            {
+                if (instructions[i].OpCode == OpCodes.Call &&
+                    instructions[i].Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "System.String" &&
+                    mr.Name == "Format")
+                {
+                    formatCallIdx = i;
+                    break;
+                }
+            }
+            if (formatCallIdx <= pathStart)
+            {
+                throw new InvalidOperationException("Cannot locate Vanilla String.Format log path in Main..ctor.");
+            }
+
+            format.OpCode = OpCodes.Call;
+            format.Operand = mslMod.ImportReference(hook);
+            for (int i = pathStart + 1; i <= formatCallIdx; i++)
+            {
+                instructions[i].OpCode = OpCodes.Nop;
+                instructions[i].Operand = null;
+            }
+            Console.WriteLine($"[Builder] CtorInject #{++installed,2}: Main..ctor -> LogStore::CreateSessionLogPath (Vanilla)");
+        }
+
+        private static void HookMainWorkbenchAttach(ModuleDefinition mslMod, ModuleDefinition wbMod, ref int installed)
+        {
+            var mainType = FindType(mslMod, "ModShardLauncher.Main")
+                ?? throw new InvalidOperationException("Target type not found: ModShardLauncher.Main");
+            var wbType = FindType(wbMod, "MslWorkbench.WorkbenchApp")
+                ?? throw new InvalidOperationException("Hook type not found: MslWorkbench.WorkbenchApp");
+            var attachHook = wbType.Methods.FirstOrDefault(m => m.Name == "Attach" && m.IsStatic && m.Parameters.Count == 1)
+                ?? throw new InvalidOperationException("Hook method not found: WorkbenchApp::Attach");
+
+            var attachLogViewer = FindMethodByParams(mainType, "AttachLogViewer", Array.Empty<string>());
+            if (attachLogViewer != null)
+            {
+                ReplaceWithTrampoline(mslMod, attachLogViewer, attachHook);
+                Console.WriteLine($"[Builder] Trampoline #{++installed,2}: Main::AttachLogViewer -> WorkbenchApp::Attach");
+                return;
+            }
+
+            var ctor = mainType.Methods.FirstOrDefault(m => m.IsConstructor && !m.IsStatic && m.HasBody)
+                ?? throw new InvalidOperationException("Main..ctor not found for WorkbenchApp.Attach injection.");
+            ExpandShortBranches(ctor.Body);
+            var hookRef = mslMod.ImportReference(attachHook);
+            var rets = ctor.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+            var il = ctor.Body.GetILProcessor();
+            foreach (var ret in rets)
+            {
+                il.InsertBefore(ret, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(ret, il.Create(OpCodes.Call, hookRef));
+            }
+            Console.WriteLine($"[Builder] CtorInject #{++installed,2}: Main..ctor -> WorkbenchApp::Attach");
+        }
+
+        private static void HookDataLoaderIO(ModuleDefinition mslMod, ModuleDefinition wbMod, ref int installed)
+        {
+            var dlType = FindType(mslMod, "ModShardLauncher.DataLoader")
+                ?? throw new InvalidOperationException("Target type not found: ModShardLauncher.DataLoader");
+            var fastIoType = FindType(wbMod, "MslWorkbench.MslFastIO")
+                ?? throw new InvalidOperationException("Hook type not found: MslWorkbench.MslFastIO");
+
+            var load2 = FindMethodByParams(dlType, "LoadUmt", new[] { "System.String", "System.Boolean" });
+            if (load2 != null)
+            {
+                var hook2 = FindHookMethod(fastIoType, "LoadUmt", new List<string> { "System.String", "System.Boolean" })
+                    ?? throw new InvalidOperationException("Hook method not found: MslFastIO::LoadUmt(string, bool)");
+                ReplaceWithTrampoline(mslMod, load2, hook2);
+                Console.WriteLine($"[Builder] Trampoline #{++installed,2}: DataLoader::LoadUmt(2) -> MslFastIO::LoadUmt");
+            }
+            else
+            {
+                var load1 = FindMethodByParams(dlType, "LoadUmt", new[] { "System.String" })
+                    ?? throw new InvalidOperationException("Target method not found: DataLoader::LoadUmt");
+                var hook1 = FindHookMethod(fastIoType, "LoadUmt", new List<string> { "System.String" })
+                    ?? throw new InvalidOperationException("Hook method not found: MslFastIO::LoadUmt(string)");
+                ReplaceWithTrampoline(mslMod, load1, hook1);
+                Console.WriteLine($"[Builder] Trampoline #{++installed,2}: DataLoader::LoadUmt(1) -> MslFastIO::LoadUmt");
+            }
+
+            var saveTemp = FindMethodByParams(dlType, "SaveTempWithUmt", new[] { "System.String" });
+            if (saveTemp != null && saveTemp.ReturnType.FullName == "System.Void")
+            {
+                var saveHook = FindHookMethod(fastIoType, "SaveTempWithUmt", new List<string> { "System.String" })
+                    ?? throw new InvalidOperationException("Hook method not found: MslFastIO::SaveTempWithUmt");
+                ReplaceWithTrampoline(mslMod, saveTemp, saveHook);
+                Console.WriteLine($"[Builder] Trampoline #{++installed,2}: DataLoader::SaveTempWithUmt -> MslFastIO::SaveTempWithUmt");
+            }
+            else if (saveTemp != null)
+            {
+                Console.WriteLine($"[Builder] Note       : DataLoader::SaveTempWithUmt returns {saveTemp.ReturnType.FullName}; PatchPipeline invokes TryFastWriteDataWin directly.");
+            }
+        }
+
+        private static void HookMslCacheMethods(ModuleDefinition mslMod, ModuleDefinition wbMod, ref int installed)
+        {
+            var mslType = FindType(mslMod, "ModShardLauncher.Msl")
+                ?? throw new InvalidOperationException("Target type not found: ModShardLauncher.Msl");
+
+            // Hook H-MSL GetCachedGmlText(string, UndertaleCode) -> MslFastIndex.MslGetCachedGmlText if present
+            var getCached = FindMethodByParams(mslType, "GetCachedGmlText",
+                new[] { "System.String", "UndertaleModLib.Models.UndertaleCode" });
+            if (getCached != null)
+            {
+                var hookType = FindType(wbMod, "MslWorkbench.MslFastIndex")
+                    ?? throw new InvalidOperationException("Hook type not found: MslWorkbench.MslFastIndex");
+                var hookMethod = FindHookMethod(hookType, "MslGetCachedGmlText",
+                    new List<string> { "System.String", "UndertaleModLib.Models.UndertaleCode" })
+                    ?? throw new InvalidOperationException("Hook method not found: MslFastIndex::MslGetCachedGmlText");
+                ReplaceWithTrampoline(mslMod, getCached, hookMethod);
+                Console.WriteLine($"[Builder] Trampoline #{++installed,2}: Msl::GetCachedGmlText -> MslFastIndex::MslGetCachedGmlText");
+            }
+
+            foreach (var spec in OptionalTrampolinesOrAdd)
+            {
+                var hookType = FindType(wbMod, spec.HookType)
+                    ?? throw new InvalidOperationException($"Hook type not found: {spec.HookType}");
+                var hookMethod = FindHookMethod(hookType, spec.HookMethod, spec.Params.ToList())
+                    ?? throw new InvalidOperationException($"Hook method not found: {spec.HookType}::{spec.HookMethod}");
+
+                var existing = FindMethodByParams(mslType, spec.Method, spec.Params);
+                if (existing != null)
+                {
+                    ReplaceWithTrampoline(mslMod, existing, hookMethod);
+                    Console.WriteLine($"[Builder] Trampoline #{++installed,2}: Msl::{spec.Method} -> {hookType.Name}::{spec.HookMethod}");
+                }
+                else if (AddStaticForwardingMethod(mslMod, mslType, spec.Method, hookMethod))
+                {
+                    Console.WriteLine($"[Builder] Added API  #{++installed,2}: Msl::{spec.Method}({spec.Params.Length} args) -> {hookType.Name}::{spec.HookMethod}");
+                }
+            }
+        }
+
+        private static void HookModFileHmslMethods(ModuleDefinition mslMod, ModuleDefinition wbMod, ref int installed)
+        {
+            var mfType = FindType(mslMod, "ModShardLauncher.ModFile")
+                ?? throw new InvalidOperationException("Target type not found: ModShardLauncher.ModFile");
+            var compatType = FindType(wbMod, "MslWorkbench.MslCompatEngine")
+                ?? throw new InvalidOperationException("Hook type not found: MslWorkbench.MslCompatEngine");
+
+            var hooks = new (string Method, string[] Params, string HookMethod)[]
+            {
+                ("GetFileBytes", new[] { "System.String", "System.Boolean" }, "GetFileBytes"),
+                ("ReadFileChunkBytes", new[] { "ModShardLauncher.FileChunk", "System.Boolean" }, "ReadFileChunkBytes"),
+                ("EnsureChunkRangeReadable", new[] { "ModShardLauncher.FileChunk" }, "EnsureChunkRangeReadable"),
+                ("FileExist", new[] { "System.String" }, "FileExist"),
+            };
+
+            foreach (var h in hooks)
+            {
+                var tm = FindMethodByParams(mfType, h.Method, h.Params);
+                if (tm == null) continue;
+
+                var expectedHookParams = new List<string> { "ModShardLauncher.ModFile" };
+                expectedHookParams.AddRange(h.Params);
+                var hookMethod = FindHookMethod(compatType, h.HookMethod, expectedHookParams)
+                    ?? throw new InvalidOperationException($"Hook method not found: MslCompatEngine::{h.HookMethod}");
+
+                ReplaceWithTrampoline(mslMod, tm, hookMethod);
+                Console.WriteLine($"[Builder] Trampoline #{++installed,2}: ModFile::{h.Method} -> MslCompatEngine::{h.HookMethod}");
+            }
+        }
+
+        private static void RelaxHmslLocalizationFieldCountCheck(ModuleDefinition mslMod, ref int installed)
+        {
+            var contractType = FindType(mslMod, "ModShardLauncher.LegacyLocalizationTableContract");
+            if (contractType == null) return;
+
+            var normMethod = FindMethodByParams(
+                contractType,
+                "NormalizeGeneratedLine",
+                new[] { "System.String", "ModShardLauncher.LegacyLocalizationAnchorContract", "System.Int32" });
+            if (normMethod == null || !normMethod.HasBody) return;
+
+            var ins = normMethod.Body.Instructions;
+            for (int i = 0; i < ins.Count - 4; i++)
+            {
+                if (ins[i].OpCode == OpCodes.Ldloc_0 &&
+                    ins[i + 1].OpCode == OpCodes.Ldarg_3 &&
+                    (ins[i + 2].OpCode == OpCodes.Bne_Un_S || ins[i + 2].OpCode == OpCodes.Bne_Un) &&
+                    ins[i + 3].OpCode == OpCodes.Ldarg_1 &&
+                    ins[i + 4].OpCode == OpCodes.Ret)
+                {
+                    ins[i + 2].OpCode = ins[i + 2].OpCode == OpCodes.Bne_Un_S ? OpCodes.Blt_S : OpCodes.Blt;
+                    Console.WriteLine($"[Builder] ILPatch    #{++installed,2}: LegacyLocalizationTableContract::NormalizeGeneratedLine (allow extra ';' in vanilla mod text)");
+                    return;
+                }
+            }
+
+            throw new InvalidOperationException("Expected branch pattern not found in LegacyLocalizationTableContract::NormalizeGeneratedLine.");
         }
 
         private static TypeDefinition FindType(ModuleDefinition module, string fullName)
@@ -517,7 +792,13 @@ namespace MslSuperBuilder
             var newMethod = new MethodDefinition(newName, attrs, targetModule.ImportReference(hook.ReturnType));
             foreach (var p in hook.Parameters)
             {
-                newMethod.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, targetModule.ImportReference(p.ParameterType)));
+                var dp = new ParameterDefinition(p.Name, p.Attributes, targetModule.ImportReference(p.ParameterType));
+                if (p.HasConstant)
+                {
+                    dp.HasConstant = true;
+                    dp.Constant = p.Constant;
+                }
+                newMethod.Parameters.Add(dp);
             }
 
             var il = newMethod.Body.GetILProcessor();

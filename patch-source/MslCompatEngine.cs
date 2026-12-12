@@ -68,15 +68,6 @@ namespace MslWorkbench
         private static readonly FieldInfo DataLoaderDataPathField =
             typeof(DataLoader).GetField("dataPath", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-        private static readonly Action ClearLastGmlAction = CreateClearLastGmlAction();
-
-        private static Action CreateClearLastGmlAction()
-        {
-            MethodInfo mi = typeof(Msl).GetMethod("ClearLastGml", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-            if (mi == null) return null;
-            return (Action)Delegate.CreateDelegate(typeof(Action), mi);
-        }
-
         private static readonly string[] PreferredDirectoryMarkers =
         {
             "\\sprites\\",
@@ -112,7 +103,7 @@ namespace MslWorkbench
         /// </summary>
         public static UndertaleCode AddCode(string codeAsString, string name)
         {
-            ClearLastGmlAction?.Invoke();
+            MslFastIndex.MslClearLastGml();
 
             UndertaleData data = DataLoader.data;
             if (data == null)
@@ -177,7 +168,7 @@ namespace MslWorkbench
         /// </summary>
         public static UndertaleCode AddFunction(string codeAsString, string name, bool addToGlobalInit)
         {
-            ClearLastGmlAction?.Invoke();
+            MslFastIndex.MslClearLastGml();
             Log.Information("Trying to add the function : {0}", name);
 
             UndertaleData data = DataLoader.data;
@@ -726,6 +717,78 @@ namespace MslWorkbench
             }
         }
 
+        public static byte[] GetFileBytes(ModFile modFile, string name, bool returnCopy)
+        {
+            return GetFile(modFile, name);
+        }
+
+        public static byte[] ReadFileChunkBytes(ModFile modFile, FileChunk chunk, bool returnCopy)
+        {
+            if (modFile == null) throw new ArgumentNullException(nameof(modFile));
+            if (chunk == null) throw new ArgumentNullException(nameof(chunk));
+
+            if (ExtrasTable.TryGetValue(modFile, out ModFileExtras extras) && extras.RawBytes != null)
+            {
+                int srcPos = modFile.FileOffset + chunk.offset;
+                if (srcPos < 0 || chunk.length < 0 || srcPos + chunk.length > extras.RawBytes.Length)
+                    throw new InvalidDataException($"Chunk '{chunk.name}' range out of bounds in '{modFile.Name}'.");
+
+                byte[] slice = new byte[chunk.length];
+                Buffer.BlockCopy(extras.RawBytes, srcPos, slice, 0, chunk.length);
+                return slice;
+            }
+
+            if (!modFile.isExisted)
+                throw new FileNotFoundException("Mod file missing on disk: " + modFile.Path);
+
+            using (var fs = new FileStream(modFile.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                long pos = (long)modFile.FileOffset + chunk.offset;
+                if (pos < 0 || chunk.length < 0 || pos + chunk.length > fs.Length)
+                    throw new InvalidDataException($"Chunk '{chunk.name}' range out of bounds in '{modFile.Name}'.");
+
+                fs.Seek(pos, SeekOrigin.Begin);
+                byte[] buf = new byte[chunk.length];
+                fs.ReadExactly(buf, 0, buf.Length);
+                return buf;
+            }
+        }
+
+        public static void EnsureChunkRangeReadable(ModFile modFile, FileChunk chunk)
+        {
+            if (modFile == null) throw new ArgumentNullException(nameof(modFile));
+            if (chunk == null) throw new ArgumentNullException(nameof(chunk));
+
+            if (ExtrasTable.TryGetValue(modFile, out ModFileExtras extras) && extras.RawBytes != null)
+            {
+                long pos = (long)modFile.FileOffset + chunk.offset;
+                if (pos < 0 || chunk.length < 0 || pos + chunk.length > extras.RawBytes.Length)
+                    throw new InvalidDataException($"Chunk '{chunk.name}' range out of bounds in '{modFile.Name}'.");
+                return;
+            }
+
+            if (string.IsNullOrEmpty(modFile.Path) || !File.Exists(modFile.Path))
+                throw new FileNotFoundException("Mod file missing on disk: " + modFile.Path);
+
+            long fileLen = new FileInfo(modFile.Path).Length;
+            long diskPos = (long)modFile.FileOffset + chunk.offset;
+            if (diskPos < 0 || chunk.length < 0 || diskPos + chunk.length > fileLen)
+                throw new InvalidDataException($"Chunk '{chunk.name}' range out of bounds in '{modFile.Name}'.");
+        }
+
+        public static bool FileExist(ModFile modFile, string name)
+        {
+            if (modFile == null || string.IsNullOrEmpty(name)) return false;
+            if (ExtrasTable.TryGetValue(modFile, out ModFileExtras extras) && extras.RawBytes != null)
+            {
+                FileChunk chunk = ResolveChunkFast(extras, name);
+                return chunk != null && chunk.length > 0;
+            }
+
+            FileChunk fallback = ResolveChunkLinear(modFile.Files, name);
+            return fallback != null && fallback.length > 0;
+        }
+
         public static string GetModFingerprint(ModFile modFile)
         {
             if (modFile == null) return string.Empty;
@@ -1091,6 +1154,29 @@ namespace MslWorkbench
         // =========================================================================
         // 3. LIGHTWEIGHT MSL-E RESOURCE LOADERS (AUDIO / FONT / SHADER)
         // =========================================================================
+
+        /// <summary>
+        /// Returns all .png FileChunks inside modFile.Files (MSL-E ModFile.TextureFiles parity).
+        /// </summary>
+        public static List<FileChunk> GetTextureFiles(ModFile modFile)
+        {
+            var result = new List<FileChunk>();
+            if (modFile?.Files == null) return result;
+            for (int i = 0; i < modFile.Files.Count; i++)
+            {
+                FileChunk c = modFile.Files[i];
+                if (c != null && !string.IsNullOrEmpty(c.name) &&
+                    c.name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Add(c);
+                }
+            }
+            return result;
+        }
+
+        public static void MslELoadAudio(ModFile modFile) => LoadModExtraResources(modFile);
+        public static void MslELoadFonts(ModFile modFile) => LoadModExtraResources(modFile);
+        public static void MslELoadShaders(ModFile modFile) => LoadModExtraResources(modFile);
 
         /// <summary>
         /// Loads MSL-E 6-section Audio (s3), Font (s4), and Shader (s5) resources for a mod.
@@ -1483,6 +1569,109 @@ namespace MslWorkbench
             if (target == null) target = new UndertaleShader.UndertaleRawShaderData();
             target.Data = bin;
             target.IsNull = false;
+        }
+
+        public static UndertaleSound AddSoundFromBytes(
+            string soundName,
+            string audioFileName,
+            byte[] audioData,
+            float volume = 1f,
+            float pitch = 1f,
+            bool preload = false,
+            string audioGroupName = "audiogroup_default")
+        {
+            if (string.IsNullOrWhiteSpace(soundName))
+                throw new ArgumentException("Sound name cannot be empty.", nameof(soundName));
+            if (string.IsNullOrWhiteSpace(audioFileName))
+                throw new ArgumentException("Audio file name cannot be empty.", nameof(audioFileName));
+            if (audioData == null || audioData.Length == 0)
+                throw new ArgumentException("Audio data cannot be empty.", nameof(audioData));
+
+            UndertaleData data = DataLoader.data
+                ?? throw new InvalidOperationException("DataLoader.data is null when calling AddSoundFromBytes.");
+
+            string groupName = string.IsNullOrWhiteSpace(audioGroupName) ? "audiogroup_default" : audioGroupName;
+            UndertaleAudioGroup group = null;
+            int groupId = -1;
+            for (int i = 0; i < data.AudioGroups.Count; i++)
+            {
+                if (string.Equals(data.AudioGroups[i]?.Name?.Content, groupName, StringComparison.Ordinal))
+                {
+                    group = data.AudioGroups[i];
+                    groupId = i;
+                    break;
+                }
+            }
+            if (group == null)
+            {
+                group = new UndertaleAudioGroup { Name = data.Strings.MakeString(groupName) };
+                groupId = data.AudioGroups.Count;
+                data.AudioGroups.Add(group);
+            }
+
+            byte[] copy = new byte[audioData.Length];
+            Buffer.BlockCopy(audioData, 0, copy, 0, audioData.Length);
+
+            var embedded = new UndertaleEmbeddedAudio
+            {
+                Name = data.Strings.MakeString(audioFileName),
+                Data = copy
+            };
+            int audioId = data.EmbeddedAudio.Count;
+            data.EmbeddedAudio.Add(embedded);
+
+            string ext = Path.GetExtension(audioFileName);
+            if (string.IsNullOrEmpty(ext)) ext = ".wav";
+            ext = ext.ToLowerInvariant();
+
+            var flags = ext == ".ogg"
+                ? (UndertaleSound.AudioEntryFlags.IsEmbedded | UndertaleSound.AudioEntryFlags.IsCompressed | UndertaleSound.AudioEntryFlags.Regular)
+                : (UndertaleSound.AudioEntryFlags.IsEmbedded | UndertaleSound.AudioEntryFlags.Regular);
+
+            var sound = new UndertaleSound
+            {
+                Name = data.Strings.MakeString(soundName),
+                Flags = flags,
+                Type = data.Strings.MakeString(ext),
+                File = data.Strings.MakeString(audioFileName),
+                Effects = 0,
+                Volume = volume,
+                Preload = preload,
+                Pitch = pitch,
+                AudioGroup = group,
+                AudioFile = embedded,
+                AudioID = audioId,
+                GroupID = groupId,
+                AudioLength = 0f
+            };
+            data.Sounds.Add(sound);
+
+            Log.Information("Successfully added sound {0} from embedded audio {1}", soundName, audioFileName);
+            return sound;
+        }
+
+        public static UndertaleSound AddSoundFromFile(
+            string soundName,
+            string filePath,
+            float volume = 1f,
+            float pitch = 1f,
+            bool preload = false,
+            string audioGroupName = "audiogroup_default")
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+                throw new ArgumentException("Audio file path cannot be empty.", nameof(filePath));
+            byte[] bytes = File.ReadAllBytes(filePath);
+            return AddSoundFromBytes(soundName, Path.GetFileName(filePath), bytes, volume, pitch, preload, audioGroupName);
+        }
+
+        public static UndertaleSound GetSound(string name)
+        {
+            UndertaleData data = DataLoader.data
+                ?? throw new InvalidOperationException("DataLoader.data is null when calling GetSound.");
+            UndertaleSound sound = MslFastIndex.ByName(data.Sounds, name, false);
+            if (sound == null)
+                throw new InvalidOperationException("Sequence contains no matching element: " + name);
+            return sound;
         }
     }
 }

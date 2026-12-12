@@ -67,6 +67,12 @@ namespace MslWorkbench
 
             // Queue
             { "queue_title", new[] { "应用顺序", "Apply Order", "Порядок применения" } },
+            { "smart_sort", new[] { "智能排序", "Smart sort", "Автопорядок" } },
+            { "smart_hint", new[] { "优先恢复上次成功顺序。遇到同一脚本冲突时，从干净底包换序重试一次。手动移动会关闭智能排序。", "Restore the last successful order. Retry once from a clean base if a failing script was edited earlier. Manual moves disable this.", "Восстановить успешный порядок. При конфликте скрипта повторить один раз с чистой базы. Ручная перестановка отключает режим." } },
+            { "conflict_script", new[] { "疑似冲突：{0} 失败，{1} 先前修改过 {2}。", "Possible conflict: {0} failed after {1} modified {2}.", "Возможный конфликт: ошибка {0} после изменения {2} модом {1}." } },
+            { "retry_order", new[] { "智能排序：将 {0} 移至 {1} 前，重新加载底包并重试一次。", "Smart sort: retrying once from a clean base with {0} before {1}.", "Повтор с чистой базы: {0} перед {1}." } },
+            { "retry_failed", new[] { "两种顺序均失败，已保留原队列。首次失败：{0}", "Both orders failed. Original order retained. First failure: {0}", "Оба порядка не сработали. Сохранён исходный порядок. Первая ошибка: {0}" } },
+            { "missing_probe", new[] { "{0} 已完成，曾查找 {1} 个不存在的脚本（最多列出 6 个）：{2}", "{0} finished after looking up {1} missing scripts (up to 6 shown): {2}", "{0} завершён. Не найдено скриптов: {1} (до 6): {2}" } },
             { "queue_count", new[] { "共 {0} 个（从上到下依次应用）", "{0} mod(s) (applied top to bottom)", "{0} мод(ов) (сверху вниз)" } },
             { "btn_up", new[] { "上移", "Up", "Вверх" } },
             { "btn_down", new[] { "下移", "Down", "Вниз" } },
@@ -76,6 +82,12 @@ namespace MslWorkbench
             { "cta_apply_save", new[] { "应用模组并保存", "Apply Mods & Save", "Применить и сохранить" } },
             { "cta_running", new[] { "正在应用模组并保存...", "Applying Mods & Saving...", "Применение и сохранение..." } },
             { "btn_cancel", new[] { "取消", "Cancel", "Отмена" } },
+            { "pair_title", new[] { "检测到双向冲突", "Conflict in both orders", "Конфликт в обоих порядках" } },
+            { "pair_body", new[] { "在当前队列中，{0} 和 {1} 交换顺序后仍然失败。选择一项将取消勾选该模组，保存选择并从底包重新打包。取消可保留原队列。", "Patching failed with {0} and {1} in both orders. Disabling a mod saves your selection and rebuilds from the base file. Cancel to keep the original queue.", "Сборка с {0} и {1} не удалась в обоих порядках. Отключение мода сохранит выбор и запустит сборку заново. Отмена сохранит исходную очередь." } },
+            { "pair_disable", new[] { "禁用 {0} 并继续打包", "Disable {0} and rebuild", "Отключить {0} и пересобрать" } },
+            { "pair_details", new[] { "查看两次失败详情", "View both errors", "Показать обе ошибки" } },
+            { "pair_cancel", new[] { "取消打包", "Cancel patching", "Отменить сборку" } },
+            { "pair_disabled", new[] { "已禁用 {0}，正在重新打包。", "Disabled {0}. Rebuilding from the base file.", "Мод {0} отключён. Повторная сборка." } },
             { "btn_cancelling", new[] { "正在取消...", "Cancelling...", "Отмена..." } },
             { "chk_force_cold", new[] { "强制冷重建（跳过缓存）", "Force Cold Rebuild (Skip Cache)", "Полная пересборка (без кэша)" } },
             { "chk_force_cold_desc", new[] {

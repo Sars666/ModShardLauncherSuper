@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -59,6 +60,7 @@ namespace MslWorkbench
 
         private readonly object _gate = new object();
         private readonly string _logDirectory;
+        private readonly string _logFilePath;
         private string _lastPath;
         private long _lastLength = -1;
         private long _readOffset;
@@ -74,26 +76,23 @@ namespace MslWorkbench
 
         public string LogDirectory => _logDirectory;
 
-        public LogStore(string logDirectory)
+        public LogStore(string logFilePath)
         {
-            _logDirectory = Path.GetFullPath(logDirectory);
+            _logFilePath = Path.GetFullPath(logFilePath);
+            _logDirectory = Path.GetDirectoryName(_logFilePath);
         }
 
-        public string GetLatestLogFilePath()
+        public static string CurrentSessionLogPath { get; private set; }
+
+        public static string CreateSessionLogPath()
         {
-            try
-            {
-                if (!Directory.Exists(_logDirectory)) return _logDirectory;
-                var file = new DirectoryInfo(_logDirectory).GetFiles("log_*.txt")
-                    .OrderByDescending(x => x.LastWriteTimeUtc)
-                    .FirstOrDefault();
-                return file != null ? file.FullName : _logDirectory;
-            }
-            catch
-            {
-                return _logDirectory;
-            }
+            string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fffffff", CultureInfo.InvariantCulture);
+            CurrentSessionLogPath = Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "logs",
+                $"log_{timestamp}_{Environment.ProcessId}.txt");
+            return CurrentSessionLogPath;
         }
+
+        public string LogFilePath => _logFilePath;
 
         public LogSnapshot TryRefresh(bool needFullRawText, out bool changed, out string statusText)
         {
@@ -108,10 +107,8 @@ namespace MslWorkbench
                         statusText = Loc.Get("log_wait_dir");
                         return _cached;
                     }
-                    var file = new DirectoryInfo(_logDirectory).GetFiles("log_*.txt")
-                        .OrderByDescending(x => x.LastWriteTimeUtc)
-                        .FirstOrDefault();
-                    if (file == null)
+                    var file = new FileInfo(_logFilePath);
+                    if (!file.Exists)
                     {
                         statusText = Loc.Get("log_wait_file");
                         return _cached;

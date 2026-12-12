@@ -118,6 +118,12 @@ namespace MslWorkbench
         private TextBox _searchBox;
         private TextBlock _modCountText;
         private Button _refreshModsBtn;
+        private CheckBox _smartSort;
+        private bool _queueReady;
+        private string DisplayVersion => Environment.ProcessPath != null &&
+            FileVersionInfo.GetVersionInfo(Environment.ProcessPath).ProductVersion is string version
+            ? "v" + version.Replace("-beta", " Beta")
+            : _bridge.MslVersion;
         private Button _selectAllBtn;
         private Button _clearAllBtn;
         private ListBox _modLibraryList;
@@ -163,7 +169,7 @@ namespace MslWorkbench
             _owner = owner;
             _bridge = new MslBridge(owner);
             _pipeline = new PatchPipeline(_bridge);
-            _logStore = new LogStore(Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "logs"));
+            _logStore = new LogStore(LogStore.CurrentSessionLogPath);
             _config = WorkbenchConfig.Load();
         }
 
@@ -188,7 +194,7 @@ namespace MslWorkbench
 
         private void ConfigureHostWindow()
         {
-            _owner.Title = Loc.Get("win_title");
+            _owner.Title = $"{Loc.Get("win_title")} {DisplayVersion}";
             try
             {
                 System.Windows.Shell.WindowChrome.SetWindowChrome(_owner, null);
@@ -276,7 +282,7 @@ namespace MslWorkbench
             });
 
             var badgeText = string.Format("MSL {0}  ·  UTMT {1}{2}",
-                _bridge.MslVersion,
+                DisplayVersion,
                 _bridge.UtmtVersion,
                 _bridge.HasFastDecompileCache ? Loc.Get("fast_on") : "");
             var badge = CreatePill(badgeText, StatusNeutralBg, TextSecondary);
@@ -637,6 +643,27 @@ namespace MslWorkbench
 
             DockPanel.SetDock(qHeader, Dock.Top);
             queueDock.Children.Add(qHeader);
+
+            _smartSort = new CheckBox
+            {
+                Content = Loc.Get("smart_sort"),
+                ToolTip = Loc.Get("smart_hint"),
+                Foreground = TextPrimary,
+                Margin = new Thickness(0, 0, 0, 6),
+                IsChecked = _config.SmartSort
+            };
+            AutomationProperties.SetAutomationId(_smartSort, "SmartSortCheckBox");
+            void ChangeSmartSort(object sender, RoutedEventArgs args)
+            {
+                _config.SmartSort = _smartSort.IsChecked == true;
+                if (_config.SmartSort) SortQueue();
+                PersistConfig();
+                UpdateAllVisualState();
+            }
+            _smartSort.Checked += ChangeSmartSort;
+            _smartSort.Unchecked += ChangeSmartSort;
+            DockPanel.SetDock(_smartSort, Dock.Top);
+            queueDock.Children.Add(_smartSort);
 
             _queueList = new ListBox
             {
@@ -1333,35 +1360,26 @@ namespace MslWorkbench
                     if (!byName.ContainsKey(vm.Name)) byName[vm.Name] = vm;
                 }
 
-                var restoreList = applySavedOrder && _config.EnabledModsOrder != null && _config.EnabledModsOrder.Count > 0
-                    ? _config.EnabledModsOrder
-                    : prevSelectedOrder;
-
-                if (restoreList.Count > 0)
+                var restoreList = prevSelectedOrder;
+                if (applySavedOrder)
                 {
-                    foreach (var name in restoreList)
+                    restoreList = _config.EnabledModsOrder;
+                    if (!_config.SelectionSaved && restoreList.Count == 0)
                     {
-                        ModEntryViewModel vm;
-                        if (byName.TryGetValue(name, out vm) && !vm.IsSelected)
-                        {
-                            vm.IsSelected = true;
-                            _orderedSelectedMods.Add(vm);
-                        }
+                        var legacy = ModShardLauncher.Main.Settings?.EnableMods;
+                        restoreList = legacy?.Count > 0 ? legacy :
+                            snapshots.Where(s => s.IsEnabled).Select(s => s.Name).ToList();
                     }
                 }
-                else
+                foreach (var name in restoreList)
                 {
-                    foreach (var snap in snapshots)
-                    {
-                        ModEntryViewModel vm;
-                        if (snap.IsEnabled && byName.TryGetValue(snap.Name, out vm))
-                        {
-                            vm.IsSelected = true;
-                            _orderedSelectedMods.Add(vm);
-                        }
-                    }
+                    if (string.IsNullOrWhiteSpace(name) || !byName.TryGetValue(name, out var vm) || vm.IsSelected) continue;
+                    vm.IsSelected = true;
+                    _orderedSelectedMods.Add(vm);
                 }
 
+                _queueReady = true;
+                if (_config.SmartSort) SortQueue();
                 RenumberQueue();
                 RebuildFilteredMods();
                 RefreshGameEnvironment();
@@ -1383,6 +1401,7 @@ namespace MslWorkbench
                 if (!_orderedSelectedMods.Contains(vm))
                 {
                     _orderedSelectedMods.Add(vm);
+                    if (_config.SmartSort) SortQueue();
                 }
             }
             else
@@ -1397,6 +1416,40 @@ namespace MslWorkbench
             _hasUnsavedModChanges = true;
             PersistConfig();
             UpdateAllVisualState();
+        }
+
+        private void SortQueue()
+        {
+            var current = _orderedSelectedMods.ToList();
+            var sorted = current.ToList();
+            if (_config.LastSuccessfulOrder != null &&
+                string.Equals(_config.SuccessfulBase, _baseDataPath, StringComparison.OrdinalIgnoreCase))
+            {
+                var ranks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var name in _config.LastSuccessfulOrder)
+                    if (!string.IsNullOrEmpty(name)) ranks.TryAdd(name, ranks.Count);
+                sorted = current.OrderBy(m => ranks.GetValueOrDefault(m.Name, int.MaxValue)).ToList();
+            }
+
+            // Both edit the Mannshire scribe. Preserve the relative order of other mods.
+            var shop = sorted.FindIndex(m => m.Name.Equals("greatsword", StringComparison.OrdinalIgnoreCase));
+            var night = sorted.FindIndex(m => m.Name.Equals("nightlord", StringComparison.OrdinalIgnoreCase));
+            if (shop >= 0 && night > shop)
+            {
+                var mod = sorted[night];
+                sorted.RemoveAt(night);
+                sorted.Insert(shop, mod);
+            }
+            SetQueueOrder(sorted);
+        }
+
+        private void SetQueueOrder(List<ModEntryViewModel> sorted)
+        {
+            if (_orderedSelectedMods.SequenceEqual(sorted)) return;
+            _orderedSelectedMods.Clear();
+            foreach (var vm in sorted) _orderedSelectedMods.Add(vm);
+            RenumberQueue();
+            _hasUnsavedModChanges = true;
         }
 
         private void RenumberQueue()
@@ -1804,7 +1857,7 @@ namespace MslWorkbench
             infoStack.Children.Add(new TextBlock
             {
                 Text = Loc.Fmt("set_engine_line",
-                    _bridge.MslVersion, _bridge.UtmtVersion,
+                    DisplayVersion, _bridge.UtmtVersion,
                     Environment.Version.ToString()),
                 FontSize = 12,
                 Foreground = TextPrimary
@@ -1867,7 +1920,7 @@ namespace MslWorkbench
 
         private void ApplyLanguageLive(int activeTabIndex)
         {
-            _owner.Title = Loc.Get("win_title");
+            _owner.Title = $"{Loc.Get("win_title")} {DisplayVersion}";
             _lastRenderedSummaryText = "";
             _summaryParagraph = null;
             BuildRootLayout();
@@ -1983,7 +2036,7 @@ namespace MslWorkbench
                     PatchWasCompleted = false,
                     ErrorSummary = ex.Message,
                     ExceptionDetail = ex.ToString(),
-                    LogFilePath = _logStore.GetLatestLogFilePath()
+                    LogFilePath = _logStore.LogFilePath
                 });
                 SetStepState(0, 3);
                 _stageValueText.Text = Loc.Get("stage_base_failed");
@@ -2057,6 +2110,7 @@ namespace MslWorkbench
                         if (!_orderedSelectedMods.Contains(vm)) _orderedSelectedMods.Add(vm);
                     }
                 }
+                if (_config.SmartSort) SortQueue();
                 RenumberQueue();
                 _hasUnsavedModChanges = true;
                 PersistConfig();
@@ -2114,6 +2168,7 @@ namespace MslWorkbench
             if (_isBusy) return;
             int idx = _queueList.SelectedIndex;
             if (idx <= 0 || idx >= _orderedSelectedMods.Count) return;
+            _smartSort.IsChecked = false;
             var item = _orderedSelectedMods[idx];
             _orderedSelectedMods.RemoveAt(idx);
             _orderedSelectedMods.Insert(idx - 1, item);
@@ -2129,6 +2184,7 @@ namespace MslWorkbench
             if (_isBusy) return;
             int idx = _queueList.SelectedIndex;
             if (idx < 0 || idx >= _orderedSelectedMods.Count - 1) return;
+            _smartSort.IsChecked = false;
             var item = _orderedSelectedMods[idx];
             _orderedSelectedMods.RemoveAt(idx);
             _orderedSelectedMods.Insert(idx + 1, item);
@@ -2154,6 +2210,91 @@ namespace MslWorkbench
             _cancelRunBtn.IsEnabled = false;
             _cancelRunBtn.Content = Loc.Get("btn_cancelling");
             _detailStatusText.Text = Loc.Get("detail_cancelling");
+        }
+
+        private string ChooseConflictMod(ScriptChanges first, PipelineFailureInfo firstError,
+            PipelineFailureInfo secondError)
+        {
+            var dialog = new Window
+            {
+                Owner = _owner,
+                Title = Loc.Get("pair_title"),
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                ShowInTaskbar = false,
+                Width = Math.Min(560, SystemParameters.WorkArea.Width),
+                MaxHeight = SystemParameters.WorkArea.Height * 0.9,
+                SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize,
+                Background = BgCard,
+                Foreground = TextPrimary
+            };
+            AutomationProperties.SetAutomationId(dialog, "PairConflictDialog");
+            var panel = new StackPanel { Margin = new Thickness(20) };
+            dialog.Content = new ScrollViewer
+            {
+                Content = panel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+            panel.Children.Add(new TextBlock
+            {
+                Text = Loc.Fmt("pair_body", first.PreviousMod, first.FailedMod),
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 14,
+                Margin = new Thickness(0, 0, 0, 12)
+            });
+
+            string disabled = null;
+            void AddChoice(string name, string id)
+            {
+                var label = Loc.Fmt("pair_disable", name);
+                var button = CreateSecondaryButton(label, id);
+                button.Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
+                button.Margin = new Thickness(0, 0, 0, 8);
+                button.Click += delegate
+                {
+                    disabled = name;
+                    dialog.DialogResult = true;
+                };
+                panel.Children.Add(button);
+            }
+            AddChoice(first.PreviousMod, "DisableFirstMod");
+            AddChoice(first.FailedMod, "DisableSecondMod");
+
+            var details = new TextBox
+            {
+                Text = $"{first.PreviousMod} → {first.FailedMod}\n{firstError.ExceptionDetail}\n\n" +
+                       $"{first.FailedMod} → {first.PreviousMod}\n{secondError.ExceptionDetail}",
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Height = 190,
+                Padding = new Thickness(8),
+                Background = BgCanvas,
+                Foreground = TextPrimary,
+                BorderBrush = BorderSubtle
+            };
+            AutomationProperties.SetAutomationId(details, "PairErrorText");
+            var expander = new Expander
+            {
+                Header = Loc.Get("pair_details"), Content = details, Foreground = TextPrimary,
+                Margin = new Thickness(0, 4, 0, 12)
+            };
+            AutomationProperties.SetAutomationId(expander, "PairDetails");
+            panel.Children.Add(expander);
+            var cancel = CreateSecondaryButton(Loc.Get("pair_cancel"), "CancelPairPatch");
+            cancel.IsCancel = true;
+            cancel.HorizontalAlignment = HorizontalAlignment.Right;
+            panel.Children.Add(cancel);
+            dialog.Loaded += delegate { cancel.Focus(); };
+            return dialog.ShowDialog() == true ? disabled : null;
+        }
+
+        private void SyncQueue()
+        {
+            var orderedAll = _orderedSelectedMods.Concat(_allMods.Where(m => !m.IsSelected))
+                .Select(m => m.RawModFile).OfType<ModShardLauncher.ModFile>().ToList();
+            _bridge.SyncEnabledModsAndSaveSettingsOnUiThread(orderedAll, _orderedSelectedMods.Select(m => m.Name).ToList());
+            PersistConfig();
         }
 
         private async void OnApplyAndSaveClick(object sender, RoutedEventArgs e)
@@ -2231,7 +2372,7 @@ namespace MslWorkbench
                         PatchWasCompleted = false,
                         ErrorSummary = ex.Message,
                         ExceptionDetail = ex.ToString(),
-                        LogFilePath = _logStore.GetLatestLogFilePath()
+                        LogFilePath = _logStore.LogFilePath
                     });
                     _activityBar.IsIndeterminate = false;
                     _isBusy = false;
@@ -2259,25 +2400,15 @@ namespace MslWorkbench
                     PatchWasCompleted = false,
                     ErrorSummary = "Mod file missing: " + missing[0].SmlPath,
                     ExceptionDetail = "",
-                    LogFilePath = _logStore.GetLatestLogFilePath()
+                    LogFilePath = _logStore.LogFilePath
                 });
                 return;
             }
 
             // Sync ordered mod list & Settings.json cleanly on the UI thread (zero WPF mutation from worker thread).
-            var orderedAll = new List<ModShardLauncher.ModFile>();
+            if (_config.SmartSort) SortQueue();
+            SyncQueue();
             var enabledSet = new HashSet<ModEntryViewModel>(_orderedSelectedMods);
-            foreach (var vm in _orderedSelectedMods)
-            {
-                if (vm.RawModFile is ModShardLauncher.ModFile mf) orderedAll.Add(mf);
-            }
-            foreach (var vm in _allMods)
-            {
-                if (!enabledSet.Contains(vm) && vm.RawModFile is ModShardLauncher.ModFile mf) orderedAll.Add(mf);
-            }
-            var enabledNames = _orderedSelectedMods.Select(m => m.Name).ToList();
-            _bridge.SyncEnabledModsAndSaveSettingsOnUiThread(orderedAll, enabledNames);
-            PersistConfig();
 
             // Snapshot immutable work list on the UI thread.
             var workItems = _orderedSelectedMods.Select(m => new ModWorkItem
@@ -2331,20 +2462,97 @@ namespace MslWorkbench
                     EnableL2FastIO = true,
                     EnableL3PrefixCache = !forceCold,
                     OrderedMods = workItems,
-                    ResolveCurrentLogPath = delegate { return _logStore.GetLatestLogFilePath(); },
+                    ResolveCurrentLogPath = delegate { return _logStore.LogFilePath; },
                     CancellationToken = _activeCts.Token
                 };
 
                 // Mark data dirty as soon as patching begins so any subsequent run acquires a fresh base.
                 _dataDirty = true;
 
-                PipelineRunResult result = await _pipeline.RunPatchAndSaveAsync(request, snap =>
+                void OnProgress(PatchProgressSnapshot snap)
                 {
                     _owner.Dispatcher.BeginInvoke(new Action(delegate
                     {
                         ApplyProgressSnapshot(snap, runModsSnapshot);
                     }));
-                });
+                }
+
+                async System.Threading.Tasks.Task<PipelineRunResult> RebuildAsync(long elapsed)
+                {
+                    request.RunGeneration = Interlocked.Increment(ref _currentRunGeneration);
+                    request.NeedReloadBase = true;
+                    request.ForceColdRebuild = true;
+                    request.EnableL3PrefixCache = false;
+                    foreach (var vm in runModsSnapshot)
+                    {
+                        vm.RunState = ModRunState.Pending;
+                        vm.ElapsedMs = 0;
+                    }
+                    _lastCompletedMods = 0;
+                    var next = await _pipeline.RunPatchAndSaveAsync(request, OnProgress);
+                    next.TotalElapsedMs += elapsed;
+                    return next;
+                }
+
+                PipelineRunResult result = await _pipeline.RunPatchAndSaveAsync(request, OnProgress);
+                var changes = request.Changes;
+                if (_config.SmartSort && result.Failure != null && changes.PreviousMod != null &&
+                    !_activeCts.IsCancellationRequested)
+                {
+                    int from = runModsSnapshot.FindIndex(m => m.Name == changes.FailedMod);
+                    int to = runModsSnapshot.FindIndex(m => m.Name == changes.PreviousMod);
+                    if (to >= 0 && from > to)
+                    {
+                        var firstError = result.Failure;
+                        _bridge.LogWarning(Loc.Fmt("retry_order", changes.FailedMod, changes.PreviousMod));
+                        var failed = runModsSnapshot[from];
+                        runModsSnapshot.RemoveAt(from);
+                        runModsSnapshot.Insert(to, failed);
+                        var item = workItems[from];
+                        workItems.RemoveAt(from);
+                        workItems.Insert(to, item);
+                        result = await RebuildAsync(result.TotalElapsedMs);
+                        if (result.Succeeded)
+                        {
+                            SetQueueOrder(runModsSnapshot);
+                            SyncQueue();
+                        }
+                        else if (result.Failure != null && !result.PatchCompleted)
+                        {
+                            var reverse = request.Changes;
+                            string disabled = null;
+                            if (reverse.FailedMod == changes.PreviousMod && reverse.PreviousMod == changes.FailedMod &&
+                                !_activeCts.IsCancellationRequested && _owner.IsVisible)
+                            {
+                                disabled = ChooseConflictMod(changes, firstError, result.Failure);
+                            }
+                            if (disabled == null)
+                            {
+                                string note = Loc.Fmt("retry_failed", firstError.ErrorSummary);
+                                result.Failure.ErrorSummary += Environment.NewLine + note;
+                                result.Failure.ExceptionDetail += Environment.NewLine + note;
+                                _bridge.LogWarning(note);
+                            }
+                            else
+                            {
+                                // Drop only the selected mod, retaining the original order of all others.
+                                var byMod = runModsSnapshot.Zip(workItems).ToDictionary(pair => pair.First, pair => pair.Second);
+                                _orderedSelectedMods.First(m => m.Name == disabled).IsSelected = false;
+                                SyncQueue();
+                                runModsSnapshot = _orderedSelectedMods.ToList();
+                                workItems = runModsSnapshot.Select(m => byMod[m]).ToList();
+                                request.OrderedMods = workItems;
+                                _bridge.LogWarning(Loc.Fmt("pair_disabled", disabled));
+                                result = await RebuildAsync(result.TotalElapsedMs);
+                            }
+                        }
+                    }
+                }
+                else if (result.Failure != null && changes.PreviousMod != null)
+                {
+                    result.Failure.ErrorSummary += Environment.NewLine +
+                        Loc.Fmt("conflict_script", changes.FailedMod, changes.PreviousMod, changes.Script);
+                }
 
                 // Bump generation immediately so any in-flight Dispatcher.BeginInvoke snapshots are ignored!
                 Interlocked.Increment(ref _currentRunGeneration);
@@ -2363,6 +2571,9 @@ namespace MslWorkbench
 
                 if (result.Succeeded)
                 {
+                    _config.LastSuccessfulOrder = runModsSnapshot.Select(m => m.Name).ToList();
+                    _config.SuccessfulBase = _baseDataPath;
+                    PersistConfig();
                     _activityBar.Value = 100;
                     _lastCompletedMods = result.AppliedModCount;
                     _stageValueText.Text = Loc.Get("stage_saved");
@@ -2425,7 +2636,7 @@ namespace MslWorkbench
                     PatchWasCompleted = false,
                     ErrorSummary = ex.Message,
                     ExceptionDetail = ex.ToString(),
-                    LogFilePath = _logStore.GetLatestLogFilePath()
+                    LogFilePath = _logStore.LogFilePath
                 });
             }
             finally
@@ -2992,6 +3203,7 @@ namespace MslWorkbench
             _selectAllBtn.IsEnabled = !_isBusy && _filteredMods.Count > 0;
             _clearAllBtn.IsEnabled = !_isBusy && _orderedSelectedMods.Count > 0;
             _refreshModsBtn.IsEnabled = !_isBusy;
+            _smartSort.IsEnabled = !_isBusy;
             _tabSourceBtn.IsEnabled = !_isBusy;
             _tabSettingsBtn.IsEnabled = !_isBusy;
             if (_forceColdCheckBox != null) _forceColdCheckBox.IsEnabled = !_isBusy;
@@ -3143,7 +3355,12 @@ namespace MslWorkbench
         {
             _config.BaseDataPath = _baseDataPath;
             _config.OutputDataPath = _outputDataPath;
-            _config.EnabledModsOrder = _orderedSelectedMods.Select(m => m.Name).ToList();
+            if (_queueReady && _allMods.Count > 0)
+            {
+                _config.EnabledModsOrder = _orderedSelectedMods.Select(m => m.Name).ToList();
+                _config.SelectionSaved = true;
+                _bridge.SaveEnabledOrder(_config.EnabledModsOrder);
+            }
             _config.Save();
         }
 

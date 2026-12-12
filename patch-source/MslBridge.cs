@@ -72,13 +72,15 @@ namespace MslWorkbench
         private readonly FieldInfo _mainModSourcePageField;
         private readonly FieldInfo _mainSettingsPageField;
         private readonly MethodInfo _mainLogModListMethod;
-        private readonly MethodInfo _mslResetFastContextMethod;
 
         // Cached reflective handles ONLY for non-public (private/internal) members in ModShardLauncher.dll
         private static readonly FieldInfo DataPathField = typeof(DataLoader).GetField("dataPath", AnyStatic);
         private static readonly FieldInfo SavedDataPathField = typeof(DataLoader).GetField("savedDataPath", AnyStatic);
         private static readonly FieldInfo ExportPathField = typeof(DataLoader).GetField("exportPath", AnyStatic);
-        private static readonly MethodInfo LoadUmtMethod = typeof(DataLoader).GetMethod("LoadUmt", AnyStatic);
+        private static readonly MethodInfo LoadUmtMethod =
+            typeof(DataLoader).GetMethod("LoadUmt", AnyStatic, null, new[] { typeof(string), typeof(bool) }, null)
+            ?? typeof(DataLoader).GetMethod("LoadUmt", AnyStatic, null, new[] { typeof(string) }, null)
+            ?? typeof(DataLoader).GetMethod("LoadUmt", AnyStatic);
         private static readonly MethodInfo ExportItemsMethod = typeof(DataLoader).GetMethod("ExportItems", AnyStatic);
         private static readonly EventInfo FileMessageEventInfo = typeof(DataLoader).GetEvent("FileMessageEvent", AnyStatic);
 
@@ -86,7 +88,13 @@ namespace MslWorkbench
         private static readonly FieldInfo DisclaimersField = typeof(ModLoader).GetField("Disclaimers", AnyStatic);
         private static readonly FieldInfo MenusField = typeof(ModLoader).GetField("Menus", AnyStatic);
         private static readonly MethodInfo PatchInnerFileMethod = typeof(ModLoader).GetMethod("PatchInnerFile", AnyStatic);
+        private static readonly MethodInfo BeginExplicitPatchSessionMethod = typeof(ModLoader).GetMethod("BeginExplicitPatchSession", AnyStatic);
+        private static readonly MethodInfo BeginExplicitModPatchMethod = typeof(ModLoader).GetMethod("BeginExplicitModPatch", AnyStatic, null, new[] { typeof(ModFile) }, null);
+        private static readonly MethodInfo CompleteCurrentModPatchMethod = typeof(ModLoader).GetMethod("CompleteCurrentModPatch", AnyStatic);
+        private static readonly MethodInfo EndExplicitModPatchMethod = typeof(ModLoader).GetMethod("EndExplicitModPatch", AnyStatic);
+        private static readonly MethodInfo ApplyExplicitDeclarativeOperationsMethod = typeof(ModLoader).GetMethod("ApplyExplicitDeclarativeOperations", AnyStatic);
 
+        private static readonly MethodInfo ClearCodeCachesMethod = typeof(Msl).GetMethod("ClearCodeCaches", AnyStatic);
         private static readonly MethodInfo AddDisclaimerRoomMethod = typeof(Msl).GetMethod("AddDisclaimerRoom", AnyStatic);
         private static readonly MethodInfo ChainDisclaimerRoomsMethod = typeof(Msl).GetMethod("ChainDisclaimerRooms", AnyStatic);
         private static readonly MethodInfo CreateMenuMethod = typeof(Msl).GetMethod("CreateMenu", AnyStatic);
@@ -116,7 +124,7 @@ namespace MslWorkbench
             var mainType = mainWindow.GetType();
             MslAssembly = mainType.Assembly;
 
-            MslVersion = (mainType.GetField("mslVersion", AnyInstance)?.GetValue(mainWindow) as string) ?? "v" + (Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "2.0.2") + "-super";
+            MslVersion = (mainType.GetField("mslVersion", AnyInstance)?.GetValue(mainWindow) as string) ?? "v" + (Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "2.1.0") + "-super";
             UtmtVersion = (mainType.GetField("utmtlibVersion", AnyInstance)?.GetValue(mainWindow) as string)
                 ?? (typeof(UndertaleCode).Assembly.GetName().Version?.ToString() ?? "0.6.1");
 
@@ -124,16 +132,14 @@ namespace MslWorkbench
             _mainModSourcePageField = mainType.GetField("ModSourcePage", AnyInstance);
             _mainSettingsPageField = mainType.GetField("SettingsPage", AnyInstance);
             _mainLogModListMethod = mainType.GetMethod("LogModList", AnyInstance);
-            _mslResetFastContextMethod = typeof(Msl).GetMethod("ResetFastDecompileContext", AnyStatic);
         }
 
         private MslBridge()
         {
             MainWindow = null;
             MslAssembly = typeof(ModLoader).Assembly;
-            MslVersion = "v" + (Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "2.0.2") + "-super";
+            MslVersion = "v" + (Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "2.1.0") + "-super";
             UtmtVersion = typeof(UndertaleCode).Assembly.GetName().Version?.ToString() ?? "0.6.1";
-            _mslResetFastContextMethod = typeof(Msl).GetMethod("ResetFastDecompileContext", AnyStatic);
         }
 
         public static MslBridge CreateHeadless() => new MslBridge();
@@ -261,6 +267,11 @@ namespace MslWorkbench
                 }
             }
 
+            SaveEnabledOrder(enabledNames);
+        }
+
+        public void SaveEnabledOrder(IList<string> enabledNames)
+        {
             var settings = Main.Settings;
             if (settings != null)
             {
@@ -295,14 +306,20 @@ namespace MslWorkbench
                 return false;
             }
 
-            bool hadWarnings = Convert.ToBoolean(InvokeUnwrapped(LoadUmtMethod, null, new object[] { filename }));
+            object[] loadArgs = LoadUmtMethod != null && LoadUmtMethod.GetParameters().Length == 2
+                ? new object[] { filename, true }
+                : new object[] { filename };
+            bool hadWarnings = Convert.ToBoolean(InvokeUnwrapped(LoadUmtMethod, null, loadArgs));
             ModLoader.Initalize();
             LootUtils.ResetLootTables();
             if (ReadLastContextIndexMethod != null)
             {
                 DataLoader.LastCountContext = Convert.ToInt32(InvokeUnwrapped(ReadLastContextIndexMethod, null, null));
             }
-            InvokeUnwrapped(ExportItemsMethod, null, new object[] { false });
+            if (ExportItemsMethod != null && ExportItemsMethod.GetParameters().Length == 1)
+            {
+                InvokeUnwrapped(ExportItemsMethod, null, new object[] { false });
+            }
             EngineHooks.OnBaseLoaded?.Invoke(DataLoader.data, filename, forceCold);
             return hadWarnings;
         }
@@ -324,10 +341,7 @@ namespace MslWorkbench
 
         public void ResetFastDecompileContext()
         {
-            if (_mslResetFastContextMethod != null)
-            {
-                _mslResetFastContextMethod.Invoke(null, null);
-            }
+            MslFastDecompile.ResetFastDecompileContext();
         }
 
         public void PreparePatchEnvironmentBackground()
@@ -339,6 +353,8 @@ namespace MslWorkbench
             ModLoader.ScriptCallbacks?.Clear();
             LootUtils.ResetLootTables();
             ClearTextureLoaderStatics();
+            InvokeUnwrapped(ClearCodeCachesMethod, null, null);
+            InvokeUnwrapped(BeginExplicitPatchSessionMethod, null, null);
 
             // Idempotent log injection (safe even if base already contains log helper).
             if (!SafeSettings.IsLogAlreadyInjected())
@@ -352,34 +368,52 @@ namespace MslWorkbench
         public void ApplySingleModBackground(ModFile modFile)
         {
             if (modFile == null) throw new ArgumentNullException(nameof(modFile));
-            TextureLoader.LoadTextures(modFile);
-            var instance = modFile.instance;
-            if (instance == null)
+            bool explicitActive = false;
+            if (BeginExplicitModPatchMethod != null)
             {
-                throw new InvalidOperationException("Mod instance is null for " + modFile.Name);
+                InvokeUnwrapped(BeginExplicitModPatchMethod, null, new object[] { modFile });
+                explicitActive = true;
             }
-
-            // NOTE: Intentionally do NOT call ResetFastDecompileContext() between mods!
-            // MslFastDecompile incrementally invalidates only mutated scripts.
-            instance.PatchMod();
-
-            var assembly = modFile.Assembly;
-            if (assembly != null)
+            try
             {
-                var types = assembly.GetTypes();
-                for (int i = 0; i < types.Length; i++)
+                TextureLoader.LoadTextures(modFile);
+                var instance = modFile.instance;
+                if (instance == null)
                 {
-                    var t = types[i];
-                    if (!t.IsAbstract && t.IsSubclassOf(typeof(Weapon)))
+                    throw new InvalidOperationException("Mod instance is null for " + modFile.Name);
+                }
+
+                // NOTE: Intentionally do NOT call ResetFastDecompileContext() between mods!
+                // MslFastDecompile incrementally invalidates only mutated scripts.
+                instance.PatchMod();
+                InvokeUnwrapped(CompleteCurrentModPatchMethod, null, null);
+
+                var assembly = modFile.Assembly;
+                if (assembly != null)
+                {
+                    var types = assembly.GetTypes();
+                    for (int i = 0; i < types.Length; i++)
                     {
-                        ModLoader.LoadWeapon(t);
+                        var t = types[i];
+                        if (!t.IsAbstract && t.IsSubclassOf(typeof(Weapon)))
+                        {
+                            ModLoader.LoadWeapon(t);
+                        }
                     }
+                }
+            }
+            finally
+            {
+                if (explicitActive)
+                {
+                    try { InvokeUnwrapped(EndExplicitModPatchMethod, null, null); } catch { }
                 }
             }
         }
 
         public void FinalizeModPatchesBackground()
         {
+            InvokeUnwrapped(ApplyExplicitDeclarativeOperationsMethod, null, null);
             var modNames = new List<string>();
             var authors = new List<string>();
             if (CreditsField?.GetValue(null) is IList<(string, string[])> credits)

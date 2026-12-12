@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -31,6 +33,72 @@ namespace MslWorkbench
         public List<ModWorkItem> OrderedMods;
         public Func<string> ResolveCurrentLogPath;
         public CancellationToken CancellationToken;
+        internal ScriptChanges Changes = new ScriptChanges();
+    }
+
+    // Track actual writes per attempt. Reading a script alone is not a conflict.
+    internal sealed class ScriptChanges
+    {
+        private sealed class ModChanges
+        {
+            public readonly ConcurrentDictionary<string, byte> Writes = new();
+            public readonly ConcurrentDictionary<string, byte> Missing = new();
+        }
+
+        private static readonly AsyncLocal<ModChanges> Active = new();
+        private readonly Dictionary<string, string> _lastWriter = new(StringComparer.Ordinal);
+        public string PreviousMod { get; private set; }
+        public string Script { get; private set; }
+        public string FailedMod { get; private set; }
+
+        public static void RecordWrite(string name)
+        {
+            if (!string.IsNullOrEmpty(name)) Active.Value?.Writes.TryAdd(name, 0);
+        }
+
+        public static void RecordMissing(string name)
+        {
+            if (!string.IsNullOrEmpty(name)) Active.Value?.Missing.TryAdd(name, 0);
+        }
+
+        public void Apply(MslBridge bridge, ModWorkItem mod)
+        {
+            var changes = new ModChanges();
+            var parent = Active.Value;
+            Active.Value = changes;
+            try
+            {
+                bridge.ApplySingleModBackground(mod.RawModFile);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                foreach (System.Text.RegularExpressions.Match match in Regex.Matches(ex.GetBaseException().Message, @"\bgml_[\w$]+"))
+                {
+                    if (!_lastWriter.TryGetValue(match.Value, out var previous)) continue;
+                    PreviousMod = previous;
+                    FailedMod = mod.Name;
+                    Script = match.Value;
+                    bridge.LogWarning(Loc.Fmt("conflict_script", mod.Name, previous, Script));
+                    break;
+                }
+                throw;
+            }
+            finally
+            {
+                Active.Value = parent;
+            }
+
+            if (!changes.Missing.IsEmpty)
+                bridge.LogWarning(Loc.Fmt("missing_probe", mod.Name, changes.Missing.Count,
+                    string.Join(", ", changes.Missing.Keys.OrderBy(name => name).Take(6))));
+
+            foreach (string name in changes.Writes.Keys)
+            {
+                if (_lastWriter.TryGetValue(name, out var previous))
+                    Serilog.Log.Debug("[Shared script] {Script}: {First} -> {Second}", name, previous, mod.Name);
+                _lastWriter[name] = mod.Name;
+            }
+        }
     }
 
     public sealed class PatchPipeline
@@ -66,6 +134,7 @@ namespace MslWorkbench
 
         public PipelineRunResult RunPatchAndSaveCore(PipelineRequest request, Action<PatchProgressSnapshot> onProgress)
         {
+            request.Changes = new ScriptChanges();
             var totalWatch = Stopwatch.StartNew();
             var loadBaseWatch = new Stopwatch();
             var patchWatch = new Stopwatch();
@@ -281,7 +350,7 @@ namespace MslWorkbench
                     _bridge.LogInfo("开始应用 " + mod.Name);
                     var modWatch = Stopwatch.StartNew();
 
-                    _bridge.ApplySingleModBackground(mod.RawModFile);
+                    request.Changes.Apply(_bridge, mod);
 
                     modWatch.Stop();
                     _bridge.SetModPatchStatus(mod.RawModFile, 2); // PatchStatus.Success
@@ -598,7 +667,9 @@ namespace MslWorkbench
             finally
             {
                 SafeFileIO.SafeDelete(tempPath);
-                _bridge.CleanupAfterRun(keepResidentBase: true);
+                // A conflict can immediately trigger a fresh read. UndertaleIO's reader
+                // uses shared state, so do not race it with background base preparation.
+                _bridge.CleanupAfterRun(keepResidentBase: request.Changes.PreviousMod == null);
             }
         }
 

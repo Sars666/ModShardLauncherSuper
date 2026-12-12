@@ -407,6 +407,18 @@ namespace MslWorkbench
         public List<string> EnabledModsOrder { get; set; }
 
         [DataMember]
+        public bool SelectionSaved { get; set; }
+
+        [DataMember]
+        public List<string> LastSuccessfulOrder { get; set; }
+
+        [DataMember]
+        public string SuccessfulBase { get; set; }
+
+        [DataMember]
+        public bool SmartSort { get; set; }
+
+        [DataMember]
         public bool ForceColdRebuild { get; set; }
 
         public WorkbenchConfig()
@@ -490,9 +502,9 @@ namespace MslWorkbench
                         SafeFileIO.WriteAllTextAtomic(path, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Best-effort persistence.
+                    Log.Warning(ex, "Cannot save WorkbenchSettings.json");
                 }
             }
         }
@@ -592,6 +604,13 @@ namespace MslWorkbench
             return Path.Combine(WorkbenchConfig.GetLauncherDirectory(), "Settings.json");
         }
 
+        public static void UpdateConsoleLogLevel(bool enabled)
+        {
+            Main.lls.MinimumLevel = enabled
+                ? Serilog.Events.LogEventLevel.Information
+                : (Serilog.Events.LogEventLevel)6;
+        }
+
         public static void LoadSettings()
         {
             lock (SettingsLock)
@@ -629,8 +648,19 @@ namespace MslWorkbench
             {
                 try
                 {
-                    string json = JsonConvert.SerializeObject(settings);
-                    SafeFileIO.WriteAllTextAtomic(GetSettingsPath(), json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    var path = GetSettingsPath();
+                    var updated = Newtonsoft.Json.Linq.JObject.FromObject(settings);
+                    if (File.Exists(path))
+                    {
+                        try
+                        {
+                            var previous = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(path));
+                            foreach (var field in previous.Properties())
+                                if (!updated.ContainsKey(field.Name)) updated.Add(field.Name, field.Value);
+                        }
+                        catch (JsonException) { /* LoadSettings already backed up the invalid file. */ }
+                    }
+                    SafeFileIO.WriteAllTextAtomic(path, updated.ToString(Formatting.None), new UTF8Encoding(false));
                 }
                 catch (Exception ex)
                 {

@@ -2,18 +2,20 @@
 
 English | [中文](README.zh-CN.md)
 
-**MSL-Super (v2.0.2)** is a next-generation, self-contained **.NET 10** desktop workbench for **Stoneshard**, built on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) (`v0.13.2.0` / UTMT `v0.6.1.0`).
+**MSL-Super (v2.1.0 Beta)** is a next-generation, self-contained **.NET 10** desktop workbench for **Stoneshard**, built on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) (`v0.13.2.0` / UTMT `v0.6.1.0`).
 
-It completely overhauls the patching engine, compatibility layer, asset pipeline, and UI—delivering **4x–6x+ faster full rebuilds**, **up to ~300x+ instant cache replays (< 1s)**, full compatibility with both legacy `.NET 6` and modern `.NET 10` (MSL-E) mods (including GML 2.3 struct/lambda mods such as *HorseRiding*), and a two-stage integrity validator that prevents corrupted `data.win` writes.
+The workbench remembers your selection and load order. Enable **Smart sort** to prioritize the last successful order for the same base file. Moving a mod manually turns Smart sort off.
+
+If an error identifies a script previously changed by another mod, Smart sort adjusts the order and retries once from the base file. If both failures point to the same pair, you can inspect both errors, cancel to keep your original queue, or disable either mod and rebuild. Disabling a mod saves your choice. Check gameplay separately after validation.
 
 - **GitHub Releases**: https://github.com/Sars666/ModShardLauncherSuper/releases
 - **Nexus Mods**: https://www.nexusmods.com/stoneshard/mods/468
 
 ---
 
-## Why MSL-Super v2.0.2?
+## Why MSL-Super v2.1.0 Beta?
 
-| Pain Point in Original MSL | How MSL-Super v2.0.2 Solves It |
+| Pain Point in Original MSL | How MSL-Super v2.1.0 Beta Solves It |
 | --- | --- |
 | Very slow multi-mod patching & O(N) linear scans | **Multi-layer L1/L2/L3 engine**: O(1) hash indexing, incremental `GlobalDecompileContext`, bytecode scanners, direct table read/write, WIC parallel texture pipeline, `.vidx`/`.mtex`/L3 caches (**4x–6x+** warm rebuilds, **< 1s / up to 390x** cached replays) |
 | Requires external .NET runtime & bloated ~218 MB bundle | **Self-contained .NET 10 single-file EXE (~77.6 MB)**: zero external .NET installation needed; runs `.NET 6` and `.NET 10` mods natively |
@@ -41,7 +43,7 @@ It completely overhauls the patching engine, compatibility layer, asset pipeline
 
 ## Quick Start
 
-1. Download **`MSL-Super-v2.0.2-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
+1. Download **`MSL-Super-v2.1.0-beta-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases/tag/v2.1.0-beta) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
 2. Place your `.sml` mods into `MSL-Super\Mods\`.
 3. Double-click **`ModShardLauncherSuper.exe`** (no separate .NET runtime needed):
    - Click the gear icon (**⚙**) at the top-right to switch between **English**, **中文**, and **Русский**.
@@ -52,7 +54,7 @@ It completely overhauls the patching engine, compatibility layer, asset pipeline
 
 ## Building From Source
 
-Requires **.NET 10 SDK** (`net10.0-windows`) and PowerShell on Windows x64:
+Source builds require the base DLLs in `patch-source/.base-libs/` (excluded from the ZIP) and **.NET 10 SDK** (`net10.0-windows`) and PowerShell on Windows x64:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\patch-source\build-super.ps1
