@@ -2,7 +2,7 @@
 
 English | [中文](README.zh-CN.md)
 
-**MSL-Super (v2.1.0 Beta)** is a next-generation, self-contained **.NET 10** desktop workbench for **Stoneshard**, built on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) (`v0.13.2.0` / UTMT `v0.6.1.0`).
+**MSL-Super (v2.1.0)** is a next-generation, self-contained **.NET 10** desktop workbench for **Stoneshard**, built on [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) (`v0.13.2.0` / UTMT `v0.6.1.0`).
 
 The workbench remembers your selection and load order. Enable **Smart sort** to prioritize the last successful order for the same base file. Moving a mod manually turns Smart sort off.
 
@@ -13,9 +13,9 @@ If an error identifies a script previously changed by another mod, Smart sort ad
 
 ---
 
-## Why MSL-Super v2.1.0 Beta?
+## Why MSL-Super v2.1.0?
 
-| Pain Point in Original MSL | How MSL-Super v2.1.0 Beta Solves It |
+| Pain Point in Original MSL | How MSL-Super v2.1.0 Solves It |
 | --- | --- |
 | Very slow multi-mod patching & O(N) linear scans | **Multi-layer L1/L2/L3 engine**: O(1) hash indexing, incremental `GlobalDecompileContext`, bytecode scanners, direct table read/write, WIC parallel texture pipeline, `.vidx`/`.mtex`/L3 caches (**4x–6x+** warm rebuilds, **< 1s / up to 390x** cached replays) |
 | Requires external .NET runtime & bloated ~218 MB bundle | **Self-contained .NET 10 single-file EXE (~77.6 MB)**: zero external .NET installation needed; runs `.NET 6` and `.NET 10` mods natively |
@@ -43,7 +43,7 @@ If an error identifies a script previously changed by another mod, Smart sort ad
 
 ## Quick Start
 
-1. Download **`MSL-Super-v2.1.0-beta-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases/tag/v2.1.0-beta) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
+1. Download **`MSL-Super-v2.1.0-win-x64.zip`** from [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases/tag/v2.1.0) and extract it into your Stoneshard folder (e.g. `Stoneshard\MSL-Super\`).
 2. Place your `.sml` mods into `MSL-Super\Mods\`.
 3. Double-click **`ModShardLauncherSuper.exe`** (no separate .NET runtime needed):
    - Click the gear icon (**⚙**) at the top-right to switch between **English**, **中文**, and **Русский**.

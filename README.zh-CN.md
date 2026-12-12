@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**MSL-Super (v2.1.0 Beta)** 是面向《紫色晶石（Stoneshard）》的新一代 **.NET 10** 自包含单文件 **ModShardLauncher** 极速增强工作台（基于官方 [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) `v0.13.2.0` / UTMT `v0.6.1.0`）。
+**MSL-Super (v2.1.0)** 是面向《紫色晶石（Stoneshard）》的新一代 **.NET 10** 自包含单文件 **ModShardLauncher** 极速增强工作台（基于官方 [ModShardLauncher](https://github.com/ModShardTeam/ModShardLauncher) `v0.13.2.0` / UTMT `v0.6.1.0`）。
 
 工作台会记住勾选状态和加载顺序。勾选「智能排序」可优先恢复同一底包上次打包成功的顺序。手动移动模组会关闭智能排序。
 
@@ -15,7 +15,7 @@
 
 ## 相比原版 MSL 解决了什么？
 
-| 原版 MSL 痛点 | MSL-Super v2.1.0 Beta 改进 |
+| 原版 MSL 痛点 | MSL-Super v2.1.0 改进 |
 | --- | --- |
 | 多模组打包极慢，反复重扫全库 | **L1/L2/L3 多层引擎**：O(1) 哈希索引、增量反编译上下文、字节码直扫、表格直读写、WIC 并行贴图与 `.vidx`/`.mtex`/L3 缓存（全量实打提速 **4–6x+**，缓存复用 **< 1s / 最高 ~390x**） |
 | 需另装 .NET 运行时、体积臃肿 (~218 MB) | **自包含 .NET 10 单文件 (~77.6 MB)**：免装 .NET 开箱即用，原生同时兼容 `.NET 6` 与 `.NET 10` 模组 |
@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-1. 前往 [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases/tag/v2.1.0-beta) 下载预发布版 **`MSL-Super-v2.1.0-beta-win-x64.zip`**，解压到 Stoneshard 游戏目录下（例如 `Stoneshard\MSL-Super\`）。
+1. 前往 [Releases](https://github.com/Sars666/ModShardLauncherSuper/releases/tag/v2.1.0) 下载正式版 **`MSL-Super-v2.1.0-win-x64.zip`**，解压到 Stoneshard 游戏目录下（例如 `Stoneshard\MSL-Super\`）。
 2. 将 `.sml` 模组文件放入 `MSL-Super\Mods\`。
 3. 双击运行 **`ModShardLauncherSuper.exe`**（无需额外安装 .NET）：
    - 首次运行时，顶部会自动探测游戏目录的 `data.win` 作为底包和输出目标，并安全备份为 **`vanilla.win`**。
