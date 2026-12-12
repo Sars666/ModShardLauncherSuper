@@ -2793,7 +2793,8 @@ namespace MslWorkbench
             {
                 return StatusAmberFg;
             }
-            if (body.StartsWith("文件写出成功", StringComparison.Ordinal) ||
+            if (body.StartsWith("✓ ", StringComparison.Ordinal) ||
+                body.StartsWith("文件写出成功", StringComparison.Ordinal) ||
                 body.StartsWith("已应用 ", StringComparison.Ordinal) ||
                 body.StartsWith("Successfully patch vanilla", StringComparison.Ordinal) ||
                 body.StartsWith("Successfully load:", StringComparison.Ordinal) ||
@@ -2804,7 +2805,8 @@ namespace MslWorkbench
             {
                 return StatusGreenFg;
             }
-            if (body.StartsWith("开始应用 ", StringComparison.Ordinal) ||
+            if (body.StartsWith("▶ ", StringComparison.Ordinal) ||
+                body.StartsWith("开始应用 ", StringComparison.Ordinal) ||
                 body.StartsWith("Writing patched game data", StringComparison.Ordinal) ||
                 body.StartsWith("Launching msl", StringComparison.Ordinal))
             {

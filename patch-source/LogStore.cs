@@ -65,7 +65,11 @@ namespace MslWorkbench
         private string _pendingLineFragment = "";
         private bool _summaryShowContinuation;
         private Decoder _utf8Decoder = Encoding.UTF8.GetDecoder();
-        private readonly Queue<string> _summaryLines = new Queue<string>(256);
+        private readonly List<string> _summaryLines = new List<string>(256);
+        private string _activeModName;
+        private int _activeModLineIndex = -1;
+        private int _activeWriteLineIndex = -1;
+        private int _activePatchLastsIndex = -1;
         private LogSnapshot _cached;
 
         public string LogDirectory => _logDirectory;
@@ -135,6 +139,10 @@ namespace MslWorkbench
                             _summaryShowContinuation = false;
                             _utf8Decoder = Encoding.UTF8.GetDecoder();
                             _summaryLines.Clear();
+                            _activeModName = null;
+                            _activeModLineIndex = -1;
+                            _activeWriteLineIndex = -1;
+                            _activePatchLastsIndex = -1;
                             summaryReset = true;
                         }
 
@@ -229,44 +237,151 @@ namespace MslWorkbench
                 {
                     int len = i - start;
                     if (len > 0 && combined[start + len - 1] == '\r') len--;
-                    string formatted = FormatSummaryLine(combined.Substring(start, len));
-                    if (formatted != null)
-                    {
-                        if (_summaryLines.Count >= MaxSummaryLines)
-                        {
-                            _summaryLines.Dequeue();
-                            summaryReset = true;
-                        }
-                        _summaryLines.Enqueue(formatted);
-                        newlyAddedLines.Add(formatted);
-                    }
+                    ProcessIncrementalSummaryLine(combined.Substring(start, len), newlyAddedLines, ref summaryReset);
                     start = i + 1;
                 }
             }
             _pendingLineFragment = start < combined.Length ? combined.Substring(start) : "";
         }
 
-        private string FormatSummaryLine(string line)
+        private void AddSummaryLine(string formatted, List<string> newlyAddedLines, ref bool summaryReset)
         {
-            var match = Header.Match(line);
+            if (_summaryLines.Count >= MaxSummaryLines)
+            {
+                _summaryLines.RemoveAt(0);
+                if (_activeModLineIndex > 0) _activeModLineIndex--; else _activeModLineIndex = -1;
+                if (_activeWriteLineIndex > 0) _activeWriteLineIndex--; else _activeWriteLineIndex = -1;
+                if (_activePatchLastsIndex > 0) _activePatchLastsIndex--; else _activePatchLastsIndex = -1;
+                summaryReset = true;
+            }
+            _summaryLines.Add(formatted);
+            newlyAddedLines.Add(formatted);
+        }
+
+        private void ProcessIncrementalSummaryLine(string rawLine, List<string> newlyAddedLines, ref bool summaryReset)
+        {
+            var match = Header.Match(rawLine);
             if (!match.Success)
             {
-                if (_summaryShowContinuation && line.Length != 0)
+                if (_summaryShowContinuation && rawLine.Length != 0)
                 {
-                    return "         " + line;
+                    AddSummaryLine("         " + rawLine, newlyAddedLines, ref summaryReset);
                 }
-                return null;
+                return;
             }
 
-            var level = match.Groups["level"].Value;
-            var message = match.Groups["message"].Value;
+            string time = match.Groups["time"].Value;
+            string level = match.Groups["level"].Value;
+            string message = match.Groups["message"].Value;
             _summaryShowContinuation = (level == "ERR" || level == "FTL");
 
-            if (message.StartsWith("Patching {Patching succeeded}", StringComparison.Ordinal)) return null;
-            if (!_summaryShowContinuation && level != "WRN" && !IsMilestone(message)) return null;
+            if (message.StartsWith("Patching {Patching succeeded}", StringComparison.Ordinal)) return;
+            if (!_summaryShowContinuation && level != "WRN" && !IsMilestone(message)) return;
 
-            var prefix = _summaryShowContinuation ? "[错误] " : (level == "WRN" ? "[警告] " : "");
-            return match.Groups["time"].Value + "  " + prefix + message;
+            if (level == "INF")
+            {
+                // 1. Merge "开始应用 X" + "已应用 X，耗时 N ms" into a single per-mod line
+                if (message.StartsWith("开始应用 ", StringComparison.Ordinal))
+                {
+                    string modName = message.Substring("开始应用 ".Length).Trim();
+                    string line = time + "  ▶ " + modName + "...";
+                    _activeModName = modName;
+                    _activeModLineIndex = _summaryLines.Count;
+                    AddSummaryLine(line, newlyAddedLines, ref summaryReset);
+                    return;
+                }
+                if (message.StartsWith("已应用 ", StringComparison.Ordinal))
+                {
+                    if (TryParseAppliedMod(message, out string modName, out long ms))
+                    {
+                        string merged = string.Format("{0}  ✓ {1} ({2:0.00}s)", time, modName, ms / 1000.0);
+                        if (_activeModLineIndex >= 0 && _activeModLineIndex < _summaryLines.Count &&
+                            string.Equals(_activeModName, modName, StringComparison.Ordinal))
+                        {
+                            _summaryLines[_activeModLineIndex] = merged;
+                            _activeModName = null;
+                            _activeModLineIndex = -1;
+                            summaryReset = true;
+                            return;
+                        }
+                        _activeModName = null;
+                        _activeModLineIndex = -1;
+                        AddSummaryLine(merged, newlyAddedLines, ref summaryReset);
+                        return;
+                    }
+                }
+
+                // 2. Merge "Patching lasts {N} ms" + "Successfully patch vanilla"
+                if (message.StartsWith("Patching lasts {", StringComparison.Ordinal))
+                {
+                    if (TryExtractBracedLong(message, out long ms))
+                    {
+                        string line = string.Format("{0}  ✓ 补丁完成 ({1:0.00}s)", time, ms / 1000.0);
+                        _activePatchLastsIndex = _summaryLines.Count;
+                        AddSummaryLine(line, newlyAddedLines, ref summaryReset);
+                        return;
+                    }
+                }
+                if (message.StartsWith("Successfully patch vanilla", StringComparison.Ordinal))
+                {
+                    if (_activePatchLastsIndex >= 0 && _activePatchLastsIndex < _summaryLines.Count)
+                    {
+                        _activePatchLastsIndex = -1;
+                        return;
+                    }
+                }
+
+                // 3. Merge "Writing patched game data: ..." + "文件写出成功: ..."
+                if (message.StartsWith("Writing patched game data:", StringComparison.Ordinal))
+                {
+                    string line = time + "  ▶ 正在写出: " + Path.GetFileName(message.Substring("Writing patched game data:".Length).Trim()) + "...";
+                    _activeWriteLineIndex = _summaryLines.Count;
+                    AddSummaryLine(line, newlyAddedLines, ref summaryReset);
+                    return;
+                }
+                if (message.StartsWith("文件写出成功:", StringComparison.Ordinal))
+                {
+                    string line = time + "  ✓ " + message;
+                    if (_activeWriteLineIndex >= 0 && _activeWriteLineIndex < _summaryLines.Count)
+                    {
+                        _summaryLines[_activeWriteLineIndex] = line;
+                        _activeWriteLineIndex = -1;
+                        summaryReset = true;
+                        return;
+                    }
+                    _activeWriteLineIndex = -1;
+                    AddSummaryLine(line, newlyAddedLines, ref summaryReset);
+                    return;
+                }
+            }
+
+            string prefix = _summaryShowContinuation ? "[错误] " : (level == "WRN" ? "[警告] " : "");
+            AddSummaryLine(time + "  " + prefix + message, newlyAddedLines, ref summaryReset);
+        }
+
+        private static bool TryParseAppliedMod(string message, out string modName, out long ms)
+        {
+            modName = null;
+            ms = 0;
+            const string prefix = "已应用 ";
+            const string marker = "，耗时 ";
+            if (!message.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            int idx = message.LastIndexOf(marker, StringComparison.Ordinal);
+            if (idx <= prefix.Length) return false;
+            modName = message.Substring(prefix.Length, idx - prefix.Length).Trim();
+            string tail = message.Substring(idx + marker.Length).Trim();
+            if (tail.EndsWith(" ms", StringComparison.OrdinalIgnoreCase))
+                tail = tail.Substring(0, tail.Length - 3).Trim();
+            return long.TryParse(tail, out ms);
+        }
+
+        private static bool TryExtractBracedLong(string message, out long value)
+        {
+            value = 0;
+            int l = message.IndexOf('{');
+            int r = l >= 0 ? message.IndexOf('}', l + 1) : -1;
+            if (l < 0 || r <= l + 1) return false;
+            return long.TryParse(message.Substring(l + 1, r - l - 1), out value);
         }
 
         public static string Summarize(string raw)
